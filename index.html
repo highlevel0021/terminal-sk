@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terminal SK</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#0b0e14;color:#d1d4dc;font:14px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,nav,.bar{display:flex;gap:6px;overflow-x:auto;padding:6px;flex:none}
+header{align-items:center;border-bottom:1px solid #222838}
+b{color:#e6b84f;white-space:nowrap}
+button,input,select{background:#161b26;color:#d1d4dc;border:1px solid #2a3142;border-radius:6px;padding:8px 10px;font:inherit;white-space:nowrap}
+button.on{background:#e6b84f;color:#111;border-color:#e6b84f}
+main{flex:1;min-height:0;position:relative}
+section{display:none;position:absolute;inset:0;flex-direction:column}
+section.on{display:flex}
+.w{flex:1;min-height:0}
+#macro{overflow:auto;padding:8px;gap:8px}
+pre{white-space:pre-wrap;background:#121722;padding:10px;border-radius:8px;font-size:12px}
+details input{width:100%;margin:4px 0}
+small{color:#8a91a3}
+</style>
+</head>
+<body>
+<header><b>Terminal SK</b><select id="cls"></select><select id="sym"></select><input id="free" placeholder="Symbole (ex. NASDAQ:AAPL)" size="22"></header>
+<nav id="tabs"></nav>
+<main>
+<section id="chart"><div class="w" id="c"></div></section>
+<section id="markets"><div class="w" id="m"></div></section>
+<section id="analysis"><div class="w" id="a"></div></section>
+<section id="calendar"><div class="w" id="k"></div></section>
+<section id="news"><div class="w" id="n"></div></section>
+<section id="macro">
+  <div><button id="load">Actualiser le rapport</button> <input type="file" id="file" accept=".txt"></div>
+  <details><summary>Connexion au dépôt GitHub privé</summary>
+    <input id="repo" placeholder="compte/dépôt" value="highlevel0021/macro-nowcast">
+    <input id="path" placeholder="chemin du rapport" value="rapport.txt">
+    <input id="tok" type="password" placeholder="Jeton GitHub (lecture seule, ce dépôt uniquement)">
+    <small>Le jeton reste dans ce navigateur. Ne l'écris jamais dans le fichier.</small>
+  </details>
+  <small id="status"></small>
+  <pre id="report">Aucun rapport chargé.</pre>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const MARKETS={
+ "Matières premières":[["Or","OANDA:XAUUSD"],["Argent","OANDA:XAGUSD"],["Pétrole WTI","OANDA:WTICOUSD"],["Brent","OANDA:BCOUSD"],["Gaz naturel","OANDA:NATGASUSD"],["Cuivre","OANDA:XCUUSD"]],
+ "Devises":[["DXY","CAPITALCOM:DXY"],["EUR/USD","OANDA:EURUSD"],["GBP/USD","OANDA:GBPUSD"],["USD/JPY","OANDA:USDJPY"],["USD/CHF","OANDA:USDCHF"],["AUD/USD","OANDA:AUDUSD"],["USD/CAD","OANDA:USDCAD"],["NZD/USD","OANDA:NZDUSD"]],
+ "Obligations et taux":[["US 2 ans","FRED:DGS2"],["US 10 ans","FRED:DGS10"],["US 30 ans","FRED:DGS30"],["Réel 10 ans","FRED:DFII10"],["Réel 30 ans","FRED:DFII30"],["Fed Funds","FRED:DFF"]],
+ "Indices":[["S&P 500","FOREXCOM:SPXUSD"],["Nasdaq 100","FOREXCOM:NSXUSD"],["Dow Jones","FOREXCOM:DJI"],["DAX","PEPPERSTONE:GER40"],["Nikkei","FOREXCOM:JP225"]],
+ "Crypto":[["Bitcoin","BINANCE:BTCUSDT"],["Ethereum","BINANCE:ETHUSDT"]]
+};
+let symbol=store.get("sym")||"OANDA:XAUUSD", tab="chart";
+function widget(box,name,cfg){
+  const el=$(box); el.innerHTML="";
+  const wrap=document.createElement("div"); wrap.className="tradingview-widget-container"; wrap.style.height="100%";
+  wrap.innerHTML='<div class="tradingview-widget-container__widget" style="height:100%"></div>';
+  const s=document.createElement("script");
+  s.src="https://s3.tradingview.com/external-embedding/embed-widget-"+name+".js"; s.async=true;
+  s.textContent=JSON.stringify(Object.assign({colorTheme:"dark",locale:"fr",width:"100%",height:"100%"},cfg));
+  s.onerror=()=>el.textContent="TradingView inaccessible : vérifie la connexion.";
+  wrap.appendChild(s); el.appendChild(wrap);
+}
+const draw={
+ chart:()=>widget("c","advanced-chart",{autosize:true,symbol,interval:"15",timezone:"Africa/Porto-Novo",theme:"dark",style:"1",allow_symbol_change:true,hide_side_toolbar:false,withdateranges:true,studies:["STD;RSI"]}),
+ markets:()=>widget("m","market-overview",{showChart:true,showSymbolLogo:true,tabs:Object.entries(MARKETS).map(([t,l])=>({title:t,symbols:l.map(([d,s])=>({s,d}))}))}),
+ analysis:()=>widget("a","technical-analysis",{symbol,interval:"1h",showIntervalTabs:true}),
+ calendar:()=>widget("k","events",{importanceFilter:"0,1",countryFilter:"us,eu,gb,jp,ch,ca,au,nz,cn"}),
+ news:()=>widget("n","timeline",{feedMode:"all_symbols",displayMode:"regular"})
+};
+const drawn={};
+function show(t){
+  tab=t;
+  document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===t));
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
+  const key=(t==="chart"||t==="analysis")?symbol:"x";
+  if(draw[t]&&drawn[t]!==key){drawn[t]=key;draw[t]()}
+}
+[["chart","Graphique"],["markets","Marchés"],["analysis","Analyse"],["calendar","Calendrier"],["news","Actualités"],["macro","Macro"]].forEach(([t,l])=>{
+  const b=document.createElement("button"); b.textContent=l; b.dataset.t=t; b.onclick=()=>show(t); $("tabs").appendChild(b);
+});
+Object.keys(MARKETS).forEach(k=>$("cls").add(new Option(k,k)));
+function fill(){ $("sym").innerHTML=""; $("sym").add(new Option("Choisir…","")); MARKETS[$("cls").value].forEach(([d,s])=>$("sym").add(new Option(d,s))) }
+function pick(s){ if(!s)return; symbol=s; store.set("sym",s); show(tab==="analysis"?"analysis":"chart") }
+$("cls").onchange=fill; $("sym").onchange=e=>pick(e.target.value);
+$("free").onchange=e=>pick(e.target.value.trim().toUpperCase());
+["repo","path","tok"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
+async function load(){
+  const tok=$("tok").value.trim();
+  $("status").textContent="Chargement…";
+  try{
+    const url=tok?"https://api.github.com/repos/"+$("repo").value.trim()+"/contents/"+$("path").value.trim():$("path").value.trim();
+    const r=await fetch(url,{cache:"no-store",headers:tok?{Authorization:"Bearer "+tok,Accept:"application/vnd.github.raw+json"}:{}});
+    if(!r.ok)throw new Error("erreur "+r.status);
+    $("report").textContent=await r.text();
+    $("status").textContent="Chargé le "+new Date().toLocaleString("fr-FR");
+  }catch(e){ $("status").textContent="Échec ("+e.message+"). Renseigne le jeton ou choisis le fichier rapport.txt." }
+}
+$("load").onclick=load;
+$("file").onchange=async e=>{const f=e.target.files[0]; if(f){$("report").textContent=await f.text(); $("status").textContent="Fichier : "+f.name}};
+fill(); show("chart"); if($("tok").value)load();
+</script>
+</body>
+</html>
