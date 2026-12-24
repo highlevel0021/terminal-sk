@@ -151,7 +151,8 @@ function render(text){
   if(g.score!==undefined){
     head("Or");
     const c=card("Biais macro or au "+g.date);
-    c.append(el("div",g.score+"/100 · "+g.label,"big "+(g.score<0?"down":"up")));
+    const unproven=/:\s*non\b/i.test(g.edge||"");
+    c.append(el("div",g.score+"/100 · "+g.label+(unproven?" (non fiable)":""),"big "+(unproven?"warn":g.score<0?"down":"up")));
     [...(g.corr||[]),g.rate,g.edge].filter(Boolean).forEach(t=>c.append(el("div",t,"gap")));
     g.warn.forEach(t=>c.append(el("div","⚠️ "+t,"gap warn")));
     c.append(el("div","Un contexte, pas un signal d'achat ou de vente.","gap"));
@@ -160,7 +161,8 @@ function render(text){
   for(const m of d.meetings){ const c=card("Marché Kalshi · "+m.date); m.rows.forEach(r=>c.append(bar(r[0],r[1]))) }
   if(d.model.length){
     const c=card("Notre modèle contre le marché");
-    d.model.forEach(([n,a,b])=>c.append(bar(n+" (modèle)",a),bar(n+" (marché)",b)));
+    const weak=/NON/.test(d.modelNote||"");
+    d.model.forEach(([n,a,b])=>{ const own=bar(n+" (modèle)",a); if(weak)own.style.opacity=".4"; c.append(own,bar(n+" (marché)",b)) });
     if(d.modelNote) c.append(el("div",d.modelNote,"gap warn"));
   }
   if(cpi.length) head("CPI : nous et le marché");
