@@ -271,7 +271,9 @@ function marketStatus(){
 function levels(c){
   const days={};
   c.forEach(b=>{ const k=tradingDay(b.time), d=days[k]||(days[k]={h:b.high,l:b.low}); d.h=Math.max(d.h,b.high); d.l=Math.min(d.l,b.low) });
-  const keys=Object.keys(days).sort(), prev=days[keys[keys.length-2]];
+  // veille = dernière journée avant la séance en cours ou, marché fermé, avant la prochaine
+  const now=Date.now()/1000, today=tradingDay(marketOpen(now)?now:nextOpen(now)||now);
+  const keys=Object.keys(days).sort(), prev=days[keys.filter(k=>k<today).pop()];
   // début et fin de chaque session, à l'heure locale de la place
   const sessions=[["Asie","Asia/Tokyo",9,18,"#b388ff"],["Londres","Europe/London",8,17,"#4fc3f7"],["NY","America/New_York",8,17,"#ffb74d"]], marks=[];
   c.forEach(b=>sessions.forEach(([n,tz,from,to,color])=>{ const p=localParts(b.time,tz);
