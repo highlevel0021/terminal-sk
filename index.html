@@ -48,7 +48,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 <section id="markets"><div class="w" id="m"></div></section>
 <section id="analysis"><div class="w" id="a"></div></section>
 <section id="calendar"><div class="w" id="k"></div></section>
-<section id="news"><div class="w" id="n"></div></section>
+<section id="news"><a href="https://www.financialjuice.com" target="_blank" rel="noopener" style="color:#e6b84f;padding:10px">Ouvrir FinancialJuice (flux en direct) ↗</a><div class="w" id="n"></div></section>
 <section id="ia">
   <details><summary>Clés (restent dans ce navigateur)</summary>
     <input id="tdk" type="password" placeholder="Clé Twelve Data (prix)">
@@ -102,15 +102,7 @@ const draw={
  markets:()=>widget("m","market-overview",{showChart:true,showSymbolLogo:true,tabs:Object.entries(MARKETS).map(([t,l])=>({title:t,symbols:l.map(([d,s])=>({s,d}))}))}),
  analysis:()=>widget("a","technical-analysis",{symbol,interval:"1h",showIntervalTabs:true}),
  calendar:()=>widget("k","events",{importanceFilter:"0,1",countryFilter:"us,eu,gb,jp,ch,ca,au,nz,cn"}),
- news:()=>{
-   // allow-same-origin : nécessaire au flux, mais le script FinancialJuice peut alors lire le stockage du terminal
-   const f=document.createElement("iframe");
-   f.sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"; f.style.cssText="border:0;width:100%;height:100%";
-   f.srcdoc=`<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:#1e222d;color:#b2b5be">
-<div id="financialjuice-news-widget-container"></div>
-<script src="https://feed.financialjuice.com/widgets/widgets.js?r=${Math.floor(Math.random()*10000)}" onload="new window.FJWidgets.createWidget({container:'financialjuice-news-widget-container',mode:'Dark',width:'100%',height:innerHeight+'px',backColor:'1e222d',fontColor:'b2b5be',widgetType:'NEWS'})" onerror="document.body.textContent='FinancialJuice inaccessible.'"><\/script>`;
-   $("n").replaceChildren(f);
- }
+ news:()=>widget("n","timeline",{feedMode:"all_symbols",displayMode:"regular"})
 };
 const drawn={};
 function show(t){
@@ -227,6 +219,22 @@ async function load(){
 $("load").onclick=load;
 $("file").onchange=async e=>{const f=e.target.files[0]; if(f){render(await f.text()); $("status").textContent="Fichier : "+f.name}};
 // IA Trader : bougies Twelve Data, niveaux calculés ici, analyse par Gemini
+// rectangles des OB : de la bougie d'origine jusqu'au bord droit
+let obZones=[];
+const obRenderer={draw(target){
+  target.useBitmapCoordinateSpace(({context:ctx,bitmapSize,horizontalPixelRatio:hr,verticalPixelRatio:vr})=>{
+    obZones.forEach(z=>{
+      const x=iaChart.timeScale().timeToCoordinate(z.time+3600), top=iaSeries.priceToCoordinate(z.hi), bot=iaSeries.priceToCoordinate(z.lo);
+      if(x===null||top===null||bot===null) return;
+      const left=Math.max(0,x*hr), y=top*vr, h=Math.max(1,(bot-top)*vr);
+      ctx.fillStyle="rgba("+z.color+",0.22)"; ctx.fillRect(left,y,bitmapSize.width-left,h);
+      ctx.strokeStyle="rgba("+z.color+",0.7)"; ctx.strokeRect(left,y,bitmapSize.width-left,h);
+      ctx.fillStyle="rgb("+z.color+")"; ctx.font=Math.round(11*vr)+"px sans-serif"; ctx.textAlign="right";
+      ctx.fillText(z.label,bitmapSize.width-4*hr,y-3*vr);
+    });
+  });
+}};
+const obPrimitive={paneViews:()=>[{zOrder:()=>"bottom",renderer:()=>obRenderer}]};
 let iaChart=null, iaSeries=null, iaLines=[], iaData=null;
 function localParts(t,tz){
   const o={};
@@ -255,8 +263,8 @@ function levels(c){
       let k=0; for(let n=1;n<=3;n++){ const x=c[i+n]; if((x.close-(dir>0?b.high:b.low))*dir>0 && (x.close-b.close)*dir>=1.5*atr){ k=n; break } }
       if(!k) continue;
       if(c.slice(i+k+1).some(x=>dir>0?x.low<=b.high:x.high>=b.low)) continue;
-      if(dir>0 && b.high<price) buy.push({lo:b.low,hi:b.high});
-      if(dir<0 && b.low>price) sell.push({lo:b.low,hi:b.high});
+      if(dir>0 && b.high<price) buy.push({lo:b.low,hi:b.high,time:b.time});
+      if(dir<0 && b.low>price) sell.push({lo:b.low,hi:b.high,time:b.time});
     }
   }
   buy.sort((a,b)=>b.hi-a.hi); sell.sort((a,b)=>a.lo-b.lo);
@@ -305,6 +313,7 @@ function iaDraw(c,lv){
   if(!iaChart){
     iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
     iaSeries=iaChart.addCandlestickSeries();
+    iaSeries.attachPrimitive(obPrimitive);
   }
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
@@ -312,8 +321,8 @@ function iaDraw(c,lv){
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
-  lv.buy.forEach(z=>{ add(z.hi,"OB achat","#26a69a"); add(z.lo,"","#26a69a",2) });
-  lv.sell.forEach(z=>{ add(z.lo,"OB vente","#ef5350"); add(z.hi,"","#ef5350",2) });
+  obZones=lv.buy.map(z=>Object.assign({label:"OB achat",color:"38,166,154"},z))
+    .concat(lv.sell.map(z=>Object.assign({label:"OB vente",color:"239,83,80"},z)));
   lv.liq.forEach(z=>add(z.price,z.dir>0?"Liquidité haute":"Liquidité basse","#ff4fd8",3));
   if(lv.dense){ add(lv.dense.hi,"Zone dense","#90a4ae",1); add(lv.dense.lo,"","#90a4ae",1) }
   iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
