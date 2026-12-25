@@ -32,6 +32,12 @@ h2{grid-column:1/-1;font-size:16px;margin-top:8px}
 .row{display:grid;grid-template-columns:130px 1fr 56px;gap:8px;align-items:center;font-size:12px;margin:5px 0}
 .track{height:8px;background:#2a3142;border-radius:4px;overflow:hidden}
 .track div{height:100%;background:#e6b84f}
+#ia{overflow:auto;padding:8px;gap:8px}
+#ia input{width:100%;margin:4px 0}
+#iac{height:55vh;flex:none}
+#iaout{overflow-x:auto;flex:none}
+table{border-collapse:collapse;width:100%;font-size:12px}
+td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 </style>
 </head>
 <body>
@@ -43,6 +49,19 @@ h2{grid-column:1/-1;font-size:16px;margin-top:8px}
 <section id="analysis"><div class="w" id="a"></div></section>
 <section id="calendar"><div class="w" id="k"></div></section>
 <section id="news"><div class="w" id="n"></div></section>
+<section id="ia">
+  <details><summary>Clés (restent dans ce navigateur)</summary>
+    <input id="tdk" type="password" placeholder="Clé Twelve Data (prix)">
+    <input id="gk" type="password" placeholder="Clé Gemini (IA)">
+    <input id="gm" value="gemini-helium" placeholder="Modèle Gemini">
+  </details>
+  <div><input id="evt" placeholder="Annonce à venir (ex. NFP 14h30, consensus 150k)"><button id="iago">Analyser XAU/USD M15</button></div>
+  <small id="iast"></small>
+  <small>Sessions en hiver, heure UTC+1 : Asie 01:00–10:00 · Londres 09:00–18:00 · New York 14:00–23:00</small>
+  <div id="iac"></div>
+  <div id="iaout"></div>
+  <small class="warn">Analyse générée par une IA, jamais testée sur l'historique : vérifie chaque niveau. Pendant une annonce, spread et glissement augmentent.</small>
+</section>
 <section id="macro">
   <div><button id="load">Actualiser le rapport</button> <input type="file" id="file" accept=".txt"></div>
   <details><summary>Connexion au dépôt GitHub privé</summary>
@@ -56,6 +75,7 @@ h2{grid-column:1/-1;font-size:16px;margin-top:8px}
   <details id="raw" open><summary>Rapport complet</summary><pre id="report">Aucun rapport chargé.</pre></details>
 </section>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -92,7 +112,7 @@ function show(t){
   const key=(t==="chart"||t==="analysis")?symbol:"x";
   if(draw[t]&&drawn[t]!==key){drawn[t]=key;draw[t]()}
 }
-[["chart","Graphique"],["markets","Marchés"],["analysis","Analyse"],["calendar","Calendrier"],["news","Actualités"],["macro","Macro"]].forEach(([t,l])=>{
+[["chart","Graphique"],["markets","Marchés"],["analysis","Analyse"],["calendar","Calendrier"],["news","Actualités"],["ia","IA Trader"],["macro","Macro"]].forEach(([t,l])=>{
   const b=document.createElement("button"); b.textContent=l; b.dataset.t=t; b.onclick=()=>show(t); $("tabs").appendChild(b);
 });
 Object.keys(MARKETS).forEach(k=>$("cls").add(new Option(k,k)));
@@ -198,6 +218,165 @@ async function load(){
 }
 $("load").onclick=load;
 $("file").onchange=async e=>{const f=e.target.files[0]; if(f){render(await f.text()); $("status").textContent="Fichier : "+f.name}};
+// IA Trader : bougies Twelve Data, niveaux calculés ici, analyse par Gemini
+let iaChart=null, iaSeries=null, iaLines=[], iaData=null;
+function localParts(t,tz){
+  const o={};
+  new Intl.DateTimeFormat("en-CA",{timeZone:tz,hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})
+    .formatToParts(new Date(t*1000)).forEach(p=>o[p.type]=p.value);
+  return o;
+}
+// la journée de l'or se termine à 17 h à New York
+function tradingDay(t){ const p=localParts(t+7*3600,"America/New_York"); return p.year+"-"+p.month+"-"+p.day }
+function levels(c){
+  const days={};
+  c.forEach(b=>{ const k=tradingDay(b.time), d=days[k]||(days[k]={h:b.high,l:b.low}); d.h=Math.max(d.h,b.high); d.l=Math.min(d.l,b.low) });
+  const keys=Object.keys(days).sort(), prev=days[keys[keys.length-2]];
+  // début et fin de chaque session, à l'heure locale de la place
+  const sessions=[["Asie","Asia/Tokyo",9,18,"#b388ff"],["Londres","Europe/London",8,17,"#4fc3f7"],["NY","America/New_York",8,17,"#ffb74d"]], marks=[];
+  c.forEach(b=>sessions.forEach(([n,tz,from,to,color])=>{ const p=localParts(b.time,tz);
+    if(+p.hour===from && p.minute==="00") marks.push({time:b.time,name:"Début "+n,color,start:true});
+    if(+p.hour===to-1 && p.minute==="45") marks.push({time:b.time,name:"Fin "+n,color,start:false}) }));
+  // OB : dernière bougie opposée avant une impulsion d'au moins 1,5 ATR, jamais retestée
+  const buy=[], sell=[], price=c[c.length-1].close;
+  for(let i=14;i<c.length-4;i++){
+    let atr=0; for(let j=i-13;j<=i;j++) atr+=c[j].high-c[j].low; atr/=14;
+    const b=c[i];
+    for(const dir of [1,-1]){
+      if((b.close-b.open)*dir>=0 || (c[i+1].close-c[i+1].open)*dir<=0) continue;
+      let k=0; for(let n=1;n<=3;n++){ const x=c[i+n]; if((x.close-(dir>0?b.high:b.low))*dir>0 && (x.close-b.close)*dir>=1.5*atr){ k=n; break } }
+      if(!k) continue;
+      if(c.slice(i+k+1).some(x=>dir>0?x.low<=b.high:x.high>=b.low)) continue;
+      if(dir>0 && b.high<price) buy.push({lo:b.low,hi:b.high});
+      if(dir<0 && b.low>price) sell.push({lo:b.low,hi:b.high});
+    }
+  }
+  buy.sort((a,b)=>b.hi-a.hi); sell.sort((a,b)=>a.lo-b.lo);
+  return {liq:liquidity(c,price), dense:dense(c), pdh:prev?prev.h:null, pdl:prev?prev.l:null, marks, buy:buy.slice(0,2), sell:sell.slice(0,2), price};
+}
+// liquidité : au moins 2 sommets (ou creux) presque égaux, pas encore dépassés
+function liquidity(c,price){
+  const tol=c.slice(-100).reduce((t,b)=>t+b.high-b.low,0)/Math.min(c.length,100)*0.5, out=[];
+  for(const [key,dir] of [["high",1],["low",-1]]){
+    const open=[];
+    for(let i=5;i<c.length-5;i++){
+      const v=c[i][key];
+      if(c.slice(i-5,i+6).some(x=>(x[key]-v)*dir>0)) continue;
+      if(c.slice(i+1).some(x=>(x[key]-v)*dir>0) || (v-price)*dir<=0) continue;
+      open.push({v,i});
+    }
+    open.sort((a,b)=>(a.v-b.v)*dir);
+    const zones=[];
+    for(let k=0;k<open.length;){
+      const g=[open[k++]];
+      while(k<open.length && Math.abs(open[k].v-g[0].v)<=tol) g.push(open[k++]);
+      if(g.filter((x,n)=>g.findIndex(y=>Math.abs(y.i-x.i)<=5)===n).length>1) zones.push({price:dir>0?Math.max(...g.map(x=>x.v)):Math.min(...g.map(x=>x.v)),dir,touches:g.length});
+    }
+    out.push(...zones.slice(0,2));
+  }
+  return out;
+}
+// prix où le marché a passé le plus de temps (l'or au comptant n'a pas de volume central)
+function dense(c){
+  const last=c.slice(-500), lo=Math.min(...last.map(b=>b.low)), step=(Math.max(...last.map(b=>b.high))-lo)/40;
+  if(!(step>0)) return null;
+  const n=new Array(40).fill(0);
+  last.forEach(b=>{ for(let k=Math.floor((b.low-lo)/step);k<=Math.min(39,Math.floor((b.high-lo)/step));k++) n[k]++ });
+  const k=n.indexOf(Math.max(...n));
+  return {lo:+(lo+k*step).toFixed(2),hi:+(lo+(k+1)*step).toFixed(2)};
+}
+function hourly(c){
+  const out=[];
+  c.forEach(b=>{ const t=b.time-b.time%3600, l=out[out.length-1];
+    if(l&&l.time===t){ l.high=Math.max(l.high,b.high); l.low=Math.min(l.low,b.low); l.close=b.close }
+    else out.push({time:t,open:b.open,high:b.high,low:b.low,close:b.close}) });
+  return out;
+}
+function iaDraw(c,lv){
+  if(typeof LightweightCharts==="undefined") throw new Error("la librairie graphique n'a pas chargé");
+  if(!iaChart){
+    iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
+    iaSeries=iaChart.addCandlestickSeries();
+  }
+  // affichage en UTC+1
+  iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
+  iaSeries.setMarkers(lv.marks.map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})));
+  iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
+  const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
+  add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
+  lv.buy.forEach(z=>{ add(z.hi,"OB achat","#26a69a"); add(z.lo,"","#26a69a",2) });
+  lv.sell.forEach(z=>{ add(z.lo,"OB vente","#ef5350"); add(z.hi,"","#ef5350",2) });
+  lv.liq.forEach(z=>add(z.price,z.dir>0?"Liquidité haute":"Liquidité basse","#ff4fd8",3));
+  if(lv.dense){ add(lv.dense.hi,"Zone dense","#90a4ae",1); add(lv.dense.lo,"","#90a4ae",1) }
+  iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
+}
+// on ne garde que les signaux cohérents, et le R est recalculé ici
+function checkSignal(s){
+  const dir=/achat/i.test(s.sens)?1:/vente/i.test(s.sens)?-1:0;
+  const [e,sl,t1]=[s.entree,s.sl,s.tp1].map(Number);
+  if(!dir || ![e,sl,t1].every(v=>v>0) || (e-sl)*dir<=0 || (t1-e)*dir<=0) return null;
+  return {dir,e,sl,tps:[s.tp1,s.tp2,s.tp3].map(Number).filter(v=>v>0&&(v-e)*dir>0),r:Math.abs(t1-e)/Math.abs(e-sl),why:String(s.condition||"")};
+}
+async function iaLoad(){
+  const key=$("tdk").value.trim();
+  if(!key) throw new Error("ajoute ta clé Twelve Data");
+  const r=await fetch("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=1000&timezone=UTC&apikey="+encodeURIComponent(key),{cache:"no-store"});
+  const j=await r.json();
+  if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
+  const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse();
+  const lv=levels(c); iaDraw(c,lv); iaData={c,lv};
+  const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
+  return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
+}
+async function iaAnalyse(){
+  const key=$("gk").value.trim();
+  if(!key) throw new Error("ajoute ta clé Gemini");
+  const {c,lv}=iaData, row=b=>[new Date(b.time*1000).toISOString().slice(5,16),b.open,b.high,b.low,b.close].join(",");
+  const report=$("report").textContent;
+  const prompt="Tu es un trader professionnel sur XAU/USD. Choisis ta propre stratégie et analyse les données ci-dessous. "+
+    "N'invente aucune donnée. Si aucun trade n'est propre, renvoie une liste de signaux vide. Les heures sont en UTC. Écris en français.\n"+
+    'Réponds en JSON : {"biais":"","strategie":"","signaux":[{"sens":"ACHAT ou VENTE","entree":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"condition":""}],"annonce":[{"scenario":"","plan":""}]}\n'+
+    "Pour annonce : si une annonce est indiquée, donne les scénarios au-dessus, en dessous et conforme au consensus, avec le plan et les niveaux ; sinon liste vide.\n"+
+    "Annonce à venir : "+($("evt").value.trim()||"aucune")+"\n"+
+    "Rapport macro : "+(report.startsWith("Aucun")?"non chargé":report.slice(0,6000))+"\n"+
+    "Niveaux : "+JSON.stringify({prix:lv.price,PDH:lv.pdh,PDL:lv.pdl,OB_achat:lv.buy,OB_vente:lv.sell,liquidite:lv.liq,zone_dense:lv.dense})+"\n"+
+    "H1 (date,o,h,l,c) :\n"+hourly(c).slice(-120).map(row).join("\n")+"\nM15 :\n"+c.slice(-160).map(row).join("\n");
+  const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent($("gm").value.trim())+":generateContent",{
+    method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
+    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})});
+  const j=await r.json();
+  if(!r.ok) throw new Error("Gemini : "+(j.error&&j.error.message||r.status));
+  const text=(j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
+  iaShow(JSON.parse(text));
+}
+function iaShow(a){
+  const box=$("iaout"); box.replaceChildren();
+  box.append(el("div",a.biais||"","big"),el("div",a.strategie||"","gap"));
+  const sig=(a.signaux||[]).map(checkSignal).filter(Boolean);
+  if(!sig.length) box.append(el("div","Aucun signal exploitable : on attend.","gap warn"));
+  else{
+    const t=document.createElement("table");
+    const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+    line(["Sens","Entrée","SL","TP1","TP2","TP3","R (TP1)"]);
+    sig.forEach(s=>line([s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tps[0]??"",s.tps[1]??"",s.tps[2]??"",s.r.toFixed(2)]));
+    box.append(t);
+    sig.forEach(s=>box.append(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+s.why,"gap")));
+  }
+  (a.annonce||[]).forEach(x=>box.append(el("div",x.scenario+" → "+x.plan,"gap")));
+}
+async function iaGo(){
+  const btn=$("iago"), st=$("iast"); btn.disabled=true; $("iaout").replaceChildren();
+  try{
+    st.textContent="Chargement des prix…";
+    const info=await iaLoad();
+    st.textContent=info+" Analyse IA en cours…";
+    await iaAnalyse();
+    st.textContent=info;
+  }catch(e){ st.textContent="Échec : "+e.message }
+  btn.disabled=false;
+}
+["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
+$("iago").onclick=iaGo;
 fill(); show("chart"); if($("tok").value)load();
 </script>
 </body>
