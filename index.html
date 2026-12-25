@@ -335,6 +335,7 @@ async function iaAnalyse(){
   const report=$("report").textContent;
   const prompt="Tu es un trader professionnel sur XAU/USD. Choisis ta propre stratégie et analyse les données ci-dessous. "+
     "N'invente aucune donnée. Si aucun trade n'est propre, renvoie une liste de signaux vide. Les heures sont en UTC. Écris en français.\n"+
+    "Le champ biais tient en 8 mots maximum (ex. Baissier prudent, attendre). Le champ strategie fait 5 phrases courtes maximum.\n"+
     'Réponds en JSON : {"biais":"","strategie":"","signaux":[{"sens":"ACHAT ou VENTE","entree":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"condition":""}],"annonce":[{"scenario":"","plan":""}]}\n'+
     "Pour annonce : si une annonce est indiquée, donne les scénarios au-dessus, en dessous et conforme au consensus, avec le plan et les niveaux ; sinon liste vide.\n"+
     "Annonce à venir : "+($("evt").value.trim()||"aucune")+"\n"+
@@ -351,7 +352,8 @@ async function iaAnalyse(){
 }
 function iaShow(a){
   const box=$("iaout"); box.replaceChildren();
-  box.append(el("div",a.biais||"","big"),el("div",a.strategie||"","gap"));
+  const why=el("details"); why.append(el("summary","Voir l'explication"),el("div",a.strategie||"","gap"));
+  box.append(el("div",a.biais||"","big"),why);
   const sig=(a.signaux||[]).map(checkSignal).filter(Boolean);
   if(!sig.length) box.append(el("div","Aucun signal exploitable : on attend.","gap warn"));
   else{
