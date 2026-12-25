@@ -53,6 +53,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 <section id="calendar"><div class="w" id="k"></div></section>
 <section id="news"><a href="https://www.financialjuice.com" target="_blank" rel="noopener" style="color:#e6b84f;padding:10px">Ouvrir FinancialJuice (flux en direct) ↗</a><div class="w" id="n"></div></section>
 <section id="ia">
+  <strong id="mkt"></strong>
   <details><summary>Clés (restent dans ce navigateur)</summary>
     <input id="tdk" type="password" placeholder="Clé Twelve Data (prix)">
     <input id="gk" type="password" placeholder="Clé Gemini (IA)">
@@ -248,6 +249,25 @@ function localParts(t,tz){
 }
 // la journée de l'or se termine à 17 h à New York
 function tradingDay(t){ const p=localParts(t+7*3600,"America/New_York"); return p.year+"-"+p.month+"-"+p.day }
+// horaires de l'or (heure de New York) : dimanche 18h à vendredi 17h, pause chaque jour de 17h à 18h
+// jours fermés : liste à compléter chaque année ; horaires réduits des autres fériés non gérés
+const HOLIDAYS=["2026-12-25","2027-01-01","2027-03-26","2027-12-24"];
+const EARLY={"2026-12-24":13*60+45};
+function marketOpen(t){
+  const p=localParts(t,"America/New_York"), date=p.year+"-"+p.month+"-"+p.day, min=+p.hour*60+ +p.minute;
+  const wd=new Date(date+"T12:00:00Z").getUTCDay();
+  if(wd===6 || (wd===5 && min>=1020) || (wd===0 && min<1080)) return false;
+  if(min>=1020 && min<1080) return false;
+  if(HOLIDAYS.includes(tradingDay(t))) return false;
+  return !(EARLY[date]!==undefined && min>=EARLY[date] && min<1080);
+}
+function nextOpen(t){ for(let x=t-t%900+900;x<t+10*86400;x+=900) if(marketOpen(x)) return x; return null }
+function marketStatus(){
+  const now=Date.now()/1000, open=marketOpen(now), next=open?null:nextOpen(now);
+  $("mkt").textContent=open?"● Marché de l'or ouvert":"● Marché de l'or fermé"+(next?" · réouverture "+new Date(next*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",weekday:"long",day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"}):"");
+  $("mkt").className=open?"up":"down";
+  return open;
+}
 function levels(c){
   const days={};
   c.forEach(b=>{ const k=tradingDay(b.time), d=days[k]||(days[k]={h:b.high,l:b.low}); d.h=Math.max(d.h,b.high); d.l=Math.min(d.l,b.low) });
@@ -329,7 +349,7 @@ function iaDraw(c,lv){
     .concat(lv.sell.map(z=>Object.assign({label:"OB vente",color:"239,83,80"},z)));
   lv.liq.forEach(z=>add(z.price,z.dir>0?"Liquidité haute":"Liquidité basse","#ff4fd8",3));
   if(lv.dense){ add(lv.dense.hi,"Zone dense","#90a4ae",1); add(lv.dense.lo,"","#90a4ae",1) }
-  iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
+  if(!iaData) iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
 }
 // on ne garde que les signaux cohérents, et le R est recalculé ici
 function checkSignal(s){
@@ -344,9 +364,11 @@ async function iaLoad(){
   const r=await fetch("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize=1000&timezone=UTC&apikey="+encodeURIComponent(key),{cache:"no-store"});
   const j=await r.json();
   if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
-  const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse();
+  const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse().filter(b=>marketOpen(b.time));
+  if(c.length<50) throw new Error("pas assez de bougies de marché ouvert");
   const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv};
   const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
+  if(!marketOpen(Date.now()/1000)) return "Marché fermé : graphique arrêté à la dernière bougie de marché ouvert.";
   return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
 }
 async function iaAnalyse(){
@@ -405,6 +427,7 @@ async function iaGo(){
   try{
     st.textContent="Chargement des prix…";
     const info=await iaLoad();
+    if(!marketStatus()){ iaShow({biais:"Marché fermé",strategie:"Aucune analyse tant que le marché n'a pas rouvert.",signaux:[]}); st.textContent=info; btn.disabled=false; return }
     st.textContent=info+" Analyse IA en cours…";
     await iaAnalyse();
     st.textContent=info;
@@ -413,6 +436,17 @@ async function iaGo(){
 }
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
 $("iago").onclick=iaGo;
+// prix actualisés toutes les 5 min quand le marché est ouvert, et dès sa réouverture
+let wasOpen=marketStatus(), lastLoad=0;
+async function iaTick(){
+  const open=marketStatus(), reopened=open&&!wasOpen; wasOpen=open;
+  if(tab!=="ia" || !open || !$("tdk").value.trim() || $("iago").disabled) return;
+  if(!reopened && Date.now()-lastLoad<300000) return;
+  lastLoad=Date.now();
+  try{ $("iast").textContent=await iaLoad(); if(reopened) $("iaout").replaceChildren(el("div","Le marché a rouvert : touche Analyser.","gap warn")) }
+  catch(e){ $("iast").textContent="Actualisation impossible : "+e.message }
+}
+setInterval(iaTick,60000);
 fill(); show("chart"); if($("tok").value)load();
 </script>
 </body>
