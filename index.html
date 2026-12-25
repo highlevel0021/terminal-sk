@@ -102,7 +102,15 @@ const draw={
  markets:()=>widget("m","market-overview",{showChart:true,showSymbolLogo:true,tabs:Object.entries(MARKETS).map(([t,l])=>({title:t,symbols:l.map(([d,s])=>({s,d}))}))}),
  analysis:()=>widget("a","technical-analysis",{symbol,interval:"1h",showIntervalTabs:true}),
  calendar:()=>widget("k","events",{importanceFilter:"0,1",countryFilter:"us,eu,gb,jp,ch,ca,au,nz,cn"}),
- news:()=>widget("n","timeline",{feedMode:"all_symbols",displayMode:"regular"})
+ news:()=>{
+   // cadre isolé : le script FinancialJuice ne peut pas lire les clés ni le jeton enregistrés ici
+   const f=document.createElement("iframe");
+   f.sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"; f.style.cssText="border:0;width:100%;height:100%";
+   f.srcdoc=`<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0;background:#1e222d;color:#b2b5be">
+<div id="financialjuice-news-widget-container"></div>
+<script src="https://feed.financialjuice.com/widgets/widgets.js?r=${Math.floor(Math.random()*10000)}" onload="new window.FJWidgets.createWidget({container:'financialjuice-news-widget-container',mode:'Dark',width:'100%',height:innerHeight+'px',backColor:'1e222d',fontColor:'b2b5be',widgetType:'NEWS'})" onerror="document.body.textContent='FinancialJuice inaccessible.'"><\/script>`;
+   $("n").replaceChildren(f);
+ }
 };
 const drawn={};
 function show(t){
