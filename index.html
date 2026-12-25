@@ -38,7 +38,7 @@ h2{grid-column:1/-1;font-size:16px;margin-top:8px}
 #ia{overflow:auto;padding:8px;gap:8px}
 #ia input{width:100%;margin:4px 0}
 #iac{height:55vh;flex:none}
-#iaout{overflow-x:auto;flex:none}
+#iaout,#iazones{overflow-x:auto;flex:none}
 table{border-collapse:collapse;width:100%;font-size:12px}
 td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 </style>
@@ -63,6 +63,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <small>Sessions en hiver, heure UTC+1 : Asie 01:00–10:00 · Londres 09:00–18:00 · New York 14:00–23:00</small>
   <div id="iac"></div>
   <div id="iaout"></div>
+  <div id="iazones"></div>
   <small class="warn">Analyse générée par une IA, jamais testée sur l'historique : vérifie chaque niveau. Pendant une annonce, spread et glissement augmentent.</small>
 </section>
 <section id="macro">
@@ -344,7 +345,7 @@ async function iaLoad(){
   const j=await r.json();
   if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
   const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse();
-  const lv=levels(c); iaDraw(c,lv); iaData={c,lv};
+  const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv};
   const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
   return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
 }
@@ -370,24 +371,37 @@ async function iaAnalyse(){
   const text=(j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
   iaShow(JSON.parse(text));
 }
+// zones calculées à partir des bougies : affichées même si l'IA ne répond pas
+function iaZones(lv){
+  const rows=[], zone=z=>z.lo.toFixed(2)+" – "+z.hi.toFixed(2);
+  lv.sell.forEach(z=>rows.push(["OB vente",zone(z),z.lo]));
+  lv.buy.forEach(z=>rows.push(["OB achat",zone(z),z.hi]));
+  if(lv.pdh!=null) rows.push(["PDH",lv.pdh.toFixed(2),lv.pdh]);
+  if(lv.pdl!=null) rows.push(["PDL",lv.pdl.toFixed(2),lv.pdl]);
+  lv.liq.forEach(z=>rows.push([z.dir>0?"Liquidité haute":"Liquidité basse",z.price.toFixed(2),z.price]));
+  rows.sort((a,b)=>b[2]-a[2]);
+  const t=document.createElement("table");
+  const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Zone à surveiller","Prix","Distance"]);
+  rows.forEach(([n,p,v])=>line([n,p,(v>lv.price?"+":"")+(v-lv.price).toFixed(2)]));
+  $("iazones").replaceChildren(t);
+}
 function iaShow(a){
   const box=$("iaout"); box.replaceChildren();
   const why=el("details"); why.append(el("summary","Voir l'explication"),el("div",a.strategie||"","gap"));
   box.append(el("div",a.biais||"","big"),why);
   const sig=(a.signaux||[]).map(checkSignal).filter(Boolean);
-  if(!sig.length) box.append(el("div","Aucun signal exploitable : on attend.","gap warn"));
-  else{
-    const t=document.createElement("table");
-    const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
-    line(["Sens","Entrée","SL","TP1","TP2","TP3","R (TP1)"]);
-    sig.forEach(s=>line([s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tps[0]??"",s.tps[1]??"",s.tps[2]??"",s.r.toFixed(2)]));
-    box.append(t);
-    sig.forEach(s=>box.append(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+s.why,"gap")));
-  }
+  const t=document.createElement("table");
+  const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Sens","Entrée","SL","TP1","TP2","TP3","R (TP1)"]);
+  sig.forEach(s=>line([s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tps[0]??"",s.tps[1]??"",s.tps[2]??"",s.r.toFixed(2)]));
+  if(!sig.length) line(["ATTENDRE","—","—","—","—","—","—"]);
+  box.append(t);
+  sig.forEach(s=>box.append(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+s.why,"gap")));
   (a.annonce||[]).forEach(x=>box.append(el("div",x.scenario+" → "+x.plan,"gap")));
 }
 async function iaGo(){
-  const btn=$("iago"), st=$("iast"); btn.disabled=true; $("iaout").replaceChildren();
+  const btn=$("iago"), st=$("iast"); btn.disabled=true; $("iaout").replaceChildren(); $("iazones").replaceChildren();
   try{
     st.textContent="Chargement des prix…";
     const info=await iaLoad();
