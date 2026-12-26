@@ -87,7 +87,7 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 const MARKETS={
  "Matières premières":[["Or","OANDA:XAUUSD"],["Argent","OANDA:XAGUSD"],["Pétrole WTI","OANDA:WTICOUSD"],["Brent","OANDA:BCOUSD"],["Gaz naturel","OANDA:NATGASUSD"],["Cuivre","OANDA:XCUUSD"]],
  "Devises":[["DXY","CAPITALCOM:DXY"],["EUR/USD","OANDA:EURUSD"],["GBP/USD","OANDA:GBPUSD"],["USD/JPY","OANDA:USDJPY"],["USD/CHF","OANDA:USDCHF"],["AUD/USD","OANDA:AUDUSD"],["USD/CAD","OANDA:USDCAD"],["NZD/USD","OANDA:NZDUSD"]],
- "Obligations et taux":[["US 2 ans","FRED:DGS2"],["US 10 ans","FRED:DGS10"],["US 30 ans","FRED:DGS30"],["Réel 10 ans","FRED:DFII10"],["Réel 30 ans","FRED:DFII30"],["Fed Funds","FRED:DFF"]],
+ "Obligations et taux":[["US 2 ans","FRED:DGS2"],["US 10 ans","FRED:DGS10"],["US 30 ans","FRED:DGS30"],["Réel 10 ans","FRED:DFII10"],["Réel 30 ans","FRED:DFII30"],["Fed Funds","FRED:DFF"],["Inflation anticipée 10 ans","FRED:T10YIE"]],
  "Indices":[["S&P 500","FOREXCOM:SPXUSD"],["Nasdaq 100","FOREXCOM:NSXUSD"],["Dow Jones","FOREXCOM:DJI"],["DAX","PEPPERSTONE:GER40"],["Nikkei","FOREXCOM:JP225"]],
  "Crypto":[["Bitcoin","BINANCE:BTCUSDT"],["Ethereum","BINANCE:ETHUSDT"]]
 };
@@ -155,6 +155,7 @@ function parseMore(text){
     else if(m=l.match(/^(baisse|maintien|hausse)\s+modèle\s+([\d.]+)%\s+marché\s+([\d.]+)%/)) d.model.push([m[1],+m[2],+m[3]]);
     else if(inModel && /^bat la référence/.test(l)){ d.modelNote=l.split("—")[0].trim(); inModel=false }
     else if(m=l.match(/^Communiqué du (\S+)\s*:\s*(.*?)\s*\(score\s*([+-]?[\d.]+)/)) d.tone.push({date:m[1],label:m[2],score:m[3]});
+    else if(m=l.match(/^Taux 10 ans au (\S+) : nominal (\S+) \| anticipée (\S+) \| réel (\S+) \| variation 5 j (\S+) \| (.+)$/)) d.rates={date:m[1],nom:m[2],inf:m[3],real:m[4],delta:m[5],verdict:m[6]};
     else if(m=l.match(/^Biais macro or au (\S+)\s*:\s*([+-]?\d+)\/100\s*\((.*?)\)/)) Object.assign(d.gold,{date:m[1],score:+m[2],label:m[3]});
     else if(/^Corrélation or/.test(l)) (d.gold.corr=d.gold.corr||[]).push(l);
     else if(/signaux justes/.test(l)) d.gold.rate=l;
@@ -181,6 +182,16 @@ function render(text){
     [...(g.corr||[]),g.rate,g.edge].filter(Boolean).forEach(t=>c.append(el("div",t,"gap")));
     g.warn.forEach(t=>c.append(el("div","⚠️ "+t,"gap warn")));
     c.append(el("div","Un contexte, pas un signal d'achat ou de vente.","gap"));
+  }
+  if(d.rates){
+    const t=d.rates;
+    head("Taux 10 ans et or");
+    const c=card("Au "+t.date), vals=el("div",undefined,"vals");
+    for(const [l,v] of [["Nominal",t.nom],["Inflation ant.",t.inf],["Réel",t.real]]){
+      const box=el("div"); box.append(el("small",l),el("strong",v+" %")); vals.append(box);
+    }
+    c.append(vals,el("div",t.verdict,"big "+(t.verdict.startsWith("pression")?"down":t.verdict.startsWith("soutien")?"up":"warn")),
+      el("div","Taux réel sur 5 séances : "+t.delta+" point. Un contexte, pas un signal.","gap"));
   }
   if(d.meetings.length||d.model.length) head("FOMC");
   for(const m of d.meetings){ const c=card("Marché Kalshi · "+m.date); m.rows.forEach(r=>c.append(bar(r[0],r[1]))) }
