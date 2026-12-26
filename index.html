@@ -45,6 +45,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 </head>
 <body>
 <header><b>Terminal SK</b><select id="cls"></select><select id="sym"></select><input id="free" placeholder="Symbole (ex. NASDAQ:AAPL)" size="22"></header>
+<div id="alert" hidden style="padding:8px 10px;font-size:13px;border-bottom:1px solid #2a3142"></div>
 <nav id="tabs"></nav>
 <main>
 <section id="chart"><div class="w" id="c"></div></section>
@@ -141,10 +142,11 @@ function parse(text){
 }
 function el(tag,text,cls){ const e=document.createElement(tag); if(text!==undefined)e.textContent=text; if(cls)e.className=cls; return e }
 function parseMore(text){
-  const d={forecasts:[],meetings:[],model:[],tone:[],gold:{warn:[]},news:[]};
+  const d={forecasts:[],meetings:[],model:[],tone:[],gold:{warn:[]},news:[],events:[]};
   let title="", f=null, meet=null, inModel=false, m;
   for(const raw of text.split(/\r?\n/)){
     const l=raw.trim();
+    if(l.startsWith("ANNONCE | ")){ const p=l.split(" | "); d.events.push({date:p[1],name:p[2]}); continue }
     if(l.startsWith("ACTU | ")){ const p=l.split(" | "); if(p.length>=5) d.news.push({date:p[1],src:p[2],title:p[3],url:p[4]}); continue }
     if(!l){ title=""; f=null; meet=null; continue }
     if(/^\S.*\d{4}-\d{2}(\s+—.*)?$/.test(raw)) title=l;
@@ -220,9 +222,38 @@ function render(text){
     head("Ton de la Fed");
     d.tone.forEach(t=>card("Communiqué du "+t.date).append(el("div",t.label,"big"),el("div","Score "+t.score+" (de -1 à +1)","gap")));
   }
+  setEvents(d);
   if(d.news.length) newsCards(d.news);
   $("raw").open=!$("cards").children.length;
 }
+// heure de New York -> instant exact (heure d'été comprise)
+function nyTime(date,h,m){
+  const guess=Date.parse(date+"T"+String(h).padStart(2,"0")+":"+String(m).padStart(2,"0")+":00Z");
+  const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"America/New_York",hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}).formatToParts(new Date(guess)).map(x=>[x.type,x.value]));
+  return guess-(Date.parse(p.year+"-"+p.month+"-"+p.day+"T"+p.hour+":"+p.minute+":00Z")-guess);
+}
+let events=[], buzzed="";
+function setEvents(d){
+  events=d.events.map(e=>({name:e.name,t:nyTime(e.date,8,30)}))
+    .concat(d.meetings.map(x=>({name:"FOMC",t:nyTime(x.date.split("/").reverse().join("-"),14,0)})))
+    .filter(e=>!isNaN(e.t)).sort((a,b)=>a.t-b.t);
+  tickAlert();
+}
+function tickAlert(){
+  const box=$("alert"), now=Date.now(), next=events.find(e=>e.t>now-15*60000);
+  box.hidden=!next; if(!next) return;
+  const min=Math.round((next.t-now)/60000);
+  const names=events.filter(e=>e.t===next.t).map(e=>e.name).join(" + ");
+  const when=new Date(next.t).toLocaleString("fr-FR",{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+  let text="Prochaine annonce : "+names+" · "+when, bg="";
+  if(min<=0){ text="⚠️ "+names+" publié à l'instant : attends la fin de la volatilité."; bg="#5a1f1f" }
+  else if(min<=30){ text="⚠️ "+names+" dans "+min+" min : pas de nouvelle entrée."; bg="#5a1f1f" }
+  else if(min<=1440){ text+=" · dans "+Math.floor(min/60)+" h "+(min%60)+" min"; bg="#4a3a12" }
+  else text+=" · dans "+Math.floor(min/1440)+" j";
+  box.textContent=text; box.style.background=bg;
+  if(min>0 && min<=30 && buzzed!==names+next.t){ buzzed=names+next.t; if(navigator.vibrate) navigator.vibrate([300,200,300]) }
+}
+setInterval(tickAlert,30000);
 function newsCards(list){
   head("Actualités");
   const btn=el("button","Trier avec l'IA"), info=el("div","","gap"), box=el("div");
