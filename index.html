@@ -48,7 +48,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 <div id="alert" hidden style="padding:8px 10px;font-size:13px;border-bottom:1px solid #2a3142"></div>
 <nav id="tabs"></nav>
 <main>
-<section id="chart"><div class="w" id="c"></div></section>
+<section id="chart"><div id="cd" style="flex:none;padding:6px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums"></div><div class="w" id="c"></div></section>
 <section id="markets"><div class="w" id="m"></div></section>
 <section id="analysis"><div class="w" id="a"></div></section>
 <section id="calendar"><div class="w" id="k"></div></section>
@@ -543,7 +543,20 @@ async function iaTick(){
   catch(e){ $("iast").textContent="Actualisation impossible : "+e.message }
 }
 setInterval(iaTick,60000);
-fill(); show("chart"); if($("tok").value)load();
+// décomptes avant clôture au-dessus du graphique TradingView
+function tickBougies(){
+  if(tab!=="chart") return;
+  const now=Math.floor(Date.now()/1000), two=n=>String(n).padStart(2,"0");
+  if(symbol==="OANDA:XAUUSD" && !marketOpen(now)){ $("cd").textContent="Marché fermé"; return }
+  // les bougies 4h sont calées sur 17h, heure de New York
+  const p=localParts(now,"America/New_York"), ny=Number(p.hour)*3600+Number(p.minute)*60+now%60;
+  $("cd").textContent=[["1m",60],["5m",300],["15m",900],["1h",3600],["4h",14400]].map(([nom,t])=>{
+    const r=t-(t===14400?(ny-17*3600+86400)%t:now%t), h=Math.floor(r/3600);
+    return nom+" "+(h?h+":":"")+two(Math.floor(r%3600/60))+":"+two(r%60);
+  }).join("  ·  ");
+}
+setInterval(tickBougies,1000);
+fill(); show("chart"); tickBougies(); if($("tok").value)load();
 </script>
 </body>
 </html>
