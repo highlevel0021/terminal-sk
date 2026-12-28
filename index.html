@@ -99,6 +99,30 @@ async function net(url,opts,sec){
   try{ return await fetch(url,Object.assign({signal:AbortSignal.timeout((sec||20)*1000)},opts)) }
   catch(e){ throw new Error(e.name==="TimeoutError"?"délai dépassé, réessaie":"connexion impossible ("+e.message+")") }
 }
+// appel à l'IA : si un modèle est surchargé ou muet, on essaie le suivant
+const SECOURS=["gemini-3.8-flash","gemini-3.5-flash-lite"];
+async function gemini(prompt,sec,legerDabord,suivi){
+  const main=$("gm").value.trim(), key=$("gk").value.trim();
+  const list=[...new Set((legerDabord?[SECOURS[1],main,SECOURS[0]]:[main,...SECOURS]).filter(Boolean))];
+  let last;
+  for(let i=0;i<list.length;i++){
+    if(i&&suivi) suivi("Modèle surchargé, essai avec "+list[i]+"…");
+    try{
+      const r=await net("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(list[i])+":generateContent",{
+        method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
+        body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})},sec);
+      const j=await r.json().catch(()=>({}));
+      if(!r.ok){ const e=new Error(j.error&&j.error.message||"erreur "+r.status); e.status=r.status; throw e }
+      const data=JSON.parse((j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join(""));
+      return {data,model:list[i],secours:list[i]!==main};
+    }catch(e){
+      last=e;
+      // clé refusée ou requête invalide : changer de modèle ne sert à rien
+      if([400,401,403].includes(e.status)) break;
+    }
+  }
+  throw last;
+}
 let iaData=null, symbol=store.get("sym")||"OANDA:XAUUSD", tab="chart";
 function widget(box,name,cfg){
   const el=$(box); el.innerHTML="";
@@ -306,15 +330,10 @@ function newsCards(list){
         "impact : importance pour l'or. court : effet probable dans les heures et jours. long : effet probable sur des mois. En cas de doute, incertain.\n"+
         'Réponds en JSON : [{"n":0,"impact":"fort, moyen ou faible","court":"haussier, baissier ou incertain","long":"haussier, baissier ou incertain"}]\n'+
         list.map((x,i)=>i+". "+x.title).join("\n");
-      const r=await net("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent($("gm").value.trim())+":generateContent",{
-        method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
-        body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})},60);
-      const j=await r.json();
-      if(!r.ok) throw new Error(j.error&&j.error.message||r.status);
-      const res=JSON.parse((j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join(""));
+      const {data:res,model}=await gemini(prompt,45,true);
       res.forEach(x=>{ if(list[x.n]) Object.assign(list[x.n],{imp:x.impact,court:x.court,long:x.long}) });
       draw(list);
-      info.textContent="Tri fait par l'IA sur les titres seuls : confirme avec Reuters, AFP et une source officielle.";
+      info.textContent="Tri fait par l'IA ("+model+") sur les titres seuls : confirme avec Reuters, AFP et une source officielle.";
     }catch(e){
       draw(list);
       info.textContent="L'IA n'a pas répondu ("+e.message+"). Tri de secours par mots-clés : les titres les plus sensibles sont en haut.";
@@ -574,13 +593,9 @@ async function iaAnalyse(){
     "Rapport macro : "+(report.startsWith("Aucun")?"non chargé":report.slice(0,6000))+"\n"+
     "Niveaux : "+JSON.stringify({prix:lv.price,PDH:lv.pdh,PDL:lv.pdl,OB_achat:lv.buy,OB_vente:lv.sell,liquidite:lv.liq,zone_dense:lv.dense})+"\n"+
     "H1 (date,o,h,l,c) :\n"+hourly(c).slice(-72).map(row).join("\n")+"\nM15 :\n"+c.slice(-96).map(row).join("\n");
-  const r=await net("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent($("gm").value.trim())+":generateContent",{
-    method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},
-    body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json"}})},90);
-  const j=await r.json();
-  if(!r.ok) throw new Error("Gemini : "+(j.error&&j.error.message||r.status));
-  const text=(j.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||"").join("");
-  iaShow(JSON.parse(text));
+  const {data,model,secours}=await gemini(prompt,60,false,t=>$("iast").textContent=t);
+  iaShow(data);
+  $("iaout").prepend(el("div","Analyse par "+model+(secours?" (modèle de secours : vérifie d'autant plus)":""),secours?"gap warn":"gap"));
 }
 // zones calculées à partir des bougies : affichées même si l'IA ne répond pas
 function iaZones(lv){
@@ -651,7 +666,7 @@ async function iaGo(){
     st.textContent=info+" Analyse IA en cours…";
     await iaAnalyse();
     st.textContent=info;
-  }catch(e){ st.textContent="Échec : "+e.message }
+  }catch(e){ st.textContent="Échec : "+e.message+" Réessaie dans quelques minutes." }
   btn.disabled=false;
 }
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
