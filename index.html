@@ -414,12 +414,26 @@ function hourly(c){
     else out.push({time:t,open:b.open,high:b.high,low:b.low,close:b.close}) });
   return out;
 }
+// décompte avant clôture de la bougie M15, sous le prix sur l'échelle de droite
+const countdown={
+  attached(p){ this.redraw=p.requestUpdate },
+  priceAxisViews(){
+    const now=Date.now()/1000, data=iaSeries.data(), last=data[data.length-1];
+    if(!last || !marketOpen(now)) return [];
+    const y=iaSeries.priceToCoordinate(last.close);
+    if(y===null) return [];
+    const r=900-Math.floor(now)%900, two=n=>String(n).padStart(2,"0");
+    return [{coordinate:()=>y+20,text:()=>two(Math.floor(r/60))+":"+two(r%60),textColor:()=>"#fff",backColor:()=>last.close>=last.open?"#26a69a":"#ef5350"}];
+  }
+};
+setInterval(()=>{ if(countdown.redraw && tab==="ia") countdown.redraw() },1000);
 function iaDraw(c,lv){
   if(typeof LightweightCharts==="undefined") throw new Error("la librairie graphique n'a pas chargé");
   if(!iaChart){
     iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
     iaSeries=iaChart.addCandlestickSeries();
     iaSeries.attachPrimitive(obPrimitive);
+    iaSeries.attachPrimitive(countdown);
   }
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
