@@ -368,6 +368,8 @@ setInterval(autoLoad,60000);
 document.addEventListener("visibilitychange",autoLoad);
 $("file").onchange=async e=>{const f=e.target.files[0]; if(f){render(await f.text()); lastReport=""; $("status").textContent="Fichier : "+f.name}};
 // IA Trader : bougies Twelve Data, niveaux calculés ici, analyse par Gemini
+// liquidité à aller chercher : pointillés de l'origine jusqu'au bord droit
+let liqZones=[];
 // rectangles des OB : de la bougie d'origine jusqu'au bord droit
 let obZones=[];
 const obRenderer={draw(target){
@@ -384,22 +386,17 @@ const obRenderer={draw(target){
   });
 }};
 const obPrimitive={paneViews:()=>[{zOrder:()=>"bottom",renderer:()=>obRenderer}]};
-// cadres Acc / Man / Dis
-let amdZones=[];
-const amdRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx})=>{
-  const ts=iaChart.timeScale(), half=ts.options().barSpacing/2;
-  amdZones.forEach(z=>{
-    const x1=ts.timeToCoordinate(z.from+3600), x2=ts.timeToCoordinate(z.to+3600);
-    const y1=iaSeries.priceToCoordinate(z.hi), y2=iaSeries.priceToCoordinate(z.lo);
-    if(x1===null||x2===null||y1===null||y2===null) return;
-    const x=x1-half, w=x2-x1+2*half;
-    ctx.fillStyle="rgba("+z.color+",0.10)"; ctx.fillRect(x,y1,w,y2-y1);
-    ctx.strokeStyle="rgb("+z.color+")"; ctx.lineWidth=1; ctx.strokeRect(x,y1,w,y2-y1);
-    ctx.fillStyle="rgb("+z.color+")"; ctx.font="bold 11px sans-serif"; ctx.textBaseline="bottom";
-    const bas=z.label==="Man"; ctx.textBaseline=bas?"top":"bottom"; ctx.fillText(z.label,x+2,bas?y2+2:y1-2);
+const liqRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
+  liqZones.forEach(z=>{
+    const x=iaChart.timeScale().timeToCoordinate(z.time+3600), y=iaSeries.priceToCoordinate(z.price);
+    if(x===null||y===null) return;
+    ctx.strokeStyle=ctx.fillStyle="#ff4fd8"; ctx.lineWidth=1; ctx.setLineDash([5,4]);
+    ctx.beginPath(); ctx.moveTo(Math.max(0,x),y); ctx.lineTo(mediaSize.width,y); ctx.stroke(); ctx.setLineDash([]);
+    ctx.font="11px sans-serif"; ctx.textAlign="right"; ctx.textBaseline=z.dir>0?"bottom":"top";
+    ctx.fillText("$$ à prendre ×"+z.touches,mediaSize.width-4,z.dir>0?y-2:y+2);
   });
 }) }};
-const amdPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>amdRenderer}]};
+const liqPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>liqRenderer}]};
 let iaChart=null, iaSeries=null, iaLines=[];
 function localParts(t,tz){
   const o={};
@@ -428,6 +425,18 @@ function marketStatus(){
   $("mkt").className=open?"up":"down";
   return open;
 }
+// 1 étoile : OB jamais retesté après une impulsion ; +1 pour chaque critère ci-dessous
+function obStars(c,i,k,dir,atr){
+  const b=c[i], imp=c.slice(i+1,i+k+1), avant=c.slice(Math.max(0,i-20),i);
+  const force=Math.max(...imp.map(x=>(x.close-b.close)*dir))>=2.5*atr;
+  // FVG : trou entre deux bougies de part et d'autre d'une bougie d'impulsion
+  const fvg=imp.some((x,n)=>{ const a=c[i+n], z=c[i+n+2]; return z && (dir>0?z.low>a.high:z.high<a.low) });
+  // cassure de structure : clôture au-delà des 20 bougies précédentes
+  const bos=avant.length>0 && imp.some(x=>avant.every(y=>(x.close-(dir>0?y.high:y.low))*dir>0));
+  // prise de liquidité : l'OB a dépassé les extrêmes des 10 bougies précédentes
+  const sweep=avant.length>0 && avant.slice(-10).every(y=>dir>0?b.low<y.low:b.high>y.high);
+  return 1+force+fvg+bos+sweep;
+}
 function levels(c){
   const days={};
   c.forEach(b=>{ const k=tradingDay(b.time), d=days[k]||(days[k]={h:b.high,l:b.low}); d.h=Math.max(d.h,b.high); d.l=Math.min(d.l,b.low) });
@@ -449,12 +458,15 @@ function levels(c){
       let k=0; for(let n=1;n<=3;n++){ const x=c[i+n]; if((x.close-(dir>0?b.high:b.low))*dir>0 && (x.close-b.close)*dir>=1.5*atr){ k=n; break } }
       if(!k) continue;
       if(c.slice(i+k+1).some(x=>dir>0?x.low<=b.high:x.high>=b.low)) continue;
-      if(dir>0 && b.high<price) buy.push({lo:b.low,hi:b.high,time:b.time});
-      if(dir<0 && b.low>price) sell.push({lo:b.low,hi:b.high,time:b.time});
+      const stars=obStars(c,i,k,dir,atr);
+      if(stars<3) continue;
+      if(dir>0 && b.high<price) buy.push({lo:b.low,hi:b.high,time:b.time,stars});
+      if(dir<0 && b.low>price) sell.push({lo:b.low,hi:b.high,time:b.time,stars});
     }
   }
-  buy.sort((a,b)=>b.hi-a.hi); sell.sort((a,b)=>a.lo-b.lo);
-  return {liq:liquidity(c,price), dense:dense(c), pdh:prev?prev.h:null, pdl:prev?prev.l:null, marks, buy:buy.slice(0,2), sell:sell.slice(0,2), price};
+  // les mieux notés d'abord, puis les plus proches du prix
+  buy.sort((a,b)=>b.stars-a.stars||b.hi-a.hi); sell.sort((a,b)=>b.stars-a.stars||a.lo-b.lo);
+  return {liq:liquidity(c,price), dense:dense(c), pdh:prev?prev.h:null, pdl:prev?prev.l:null, marks, buy:buy.slice(0,3), sell:sell.slice(0,3), price};
 }
 // liquidité : au moins 2 sommets (ou creux) presque égaux, pas encore dépassés
 function liquidity(c,price){
@@ -465,16 +477,16 @@ function liquidity(c,price){
       const v=c[i][key];
       if(c.slice(i-5,i+6).some(x=>(x[key]-v)*dir>0)) continue;
       if(c.slice(i+1).some(x=>(x[key]-v)*dir>0) || (v-price)*dir<=0) continue;
-      open.push({v,i});
+      open.push({v,i,time:c[i].time});
     }
     open.sort((a,b)=>(a.v-b.v)*dir);
     const zones=[];
     for(let k=0;k<open.length;){
       const g=[open[k++]];
       while(k<open.length && Math.abs(open[k].v-g[0].v)<=tol) g.push(open[k++]);
-      if(g.filter((x,n)=>g.findIndex(y=>Math.abs(y.i-x.i)<=5)===n).length>1) zones.push({price:dir>0?Math.max(...g.map(x=>x.v)):Math.min(...g.map(x=>x.v)),dir,touches:g.length});
+      if(g.filter((x,n)=>g.findIndex(y=>Math.abs(y.i-x.i)<=5)===n).length>1) zones.push({price:dir>0?Math.max(...g.map(x=>x.v)):Math.min(...g.map(x=>x.v)),dir,touches:g.length,time:Math.min(...g.map(x=>x.time))});
     }
-    out.push(...zones.slice(0,2));
+    out.push(...zones.slice(0,3));
   }
   return out;
 }
@@ -535,56 +547,6 @@ function showRegime(c){
     ...m.map(t=>el("div",t)),
     el("small","Calcul automatique avec des seuils simples : un contexte, pas un signal."));
 }
-// AMD : affichage seul (aucun signal). La session précédente fait l'accumulation, la session en cours la manipule puis distribue
-// Asie : range de New York la veille · Londres (dès 8 h) : range d'Asie · New York (dès 8 h) : range de Londres
-function phase(b){
-  const day=tradingDay(b.time), ny=localParts(b.time,"America/New_York"), ld=localParts(b.time,"Europe/London");
-  if(ny.year+"-"+ny.month+"-"+ny.day===day && +ny.hour>=8 && +ny.hour<17) return "New York";
-  return ld.year+"-"+ld.month+"-"+ld.day===day && +ld.hour>=8 ? "Londres" : "Asie";
-}
-function amdBox(label,color,bars){
-  return {label,color,from:bars[0].time,to:bars[bars.length-1].time,hi:Math.max(...bars.map(b=>b.high)),lo:Math.min(...bars.map(b=>b.low))};
-}
-function amdSession(ref,trade){
-  if(ref.length<8 || !trade.length) return [];
-  const hi=Math.max(...ref.map(b=>b.high)), lo=Math.min(...ref.map(b=>b.low));
-  const out=[];
-  let start=-1, side=0, i=0;
-  for(;i<trade.length;i++){
-    const b=trade[i];
-    if(!side){
-      const up=b.high>hi, down=b.low<lo;
-      if(up&&down) return out;
-      if(!up&&!down) continue;
-      // ouverture déjà hors du range : ce n'est pas un faux cassage
-      if(i===0&&(b.open>hi||b.open<lo)) return out;
-      side=up?-1:1; start=i;
-    }
-    if(b.close<=hi&&b.close>=lo) break;
-  }
-  if(!side || i>=trade.length) return out;
-  const man=trade.slice(start,i+1);
-  out.push(amdBox("Acc","79,195,247",ref.concat(trade.slice(0,start)).slice(-8)),amdBox("Man","255,167,38",man));
-  const extreme=side>0?Math.min(...man.map(b=>b.low)):Math.max(...man.map(b=>b.high)), opposite=side>0?hi:lo, dis=[];
-  for(const b of trade.slice(i+1)){
-    if(((side>0?b.low:b.high)-extreme)*side<0) break;
-    dis.push(b);
-    if(((side>0?b.high:b.low)-opposite)*side>=0) break;
-  }
-  if(dis.length) out.push(amdBox("Dis","179,136,255",dis));
-  return out;
-}
-// cadres des deux dernières journées ; seules les bougies terminées comptent
-function amd(c,now){
-  const closed=c.filter(b=>b.time+900<=now), days=[...new Set(closed.map(b=>tradingDay(b.time)))];
-  const de=(day,n)=>closed.filter(b=>tradingDay(b.time)===day && phase(b)===n), out=[];
-  for(let k=Math.max(1,days.length-2);k<days.length;k++){
-    const d=days[k];
-    [[de(days[k-1],"New York"),"Asie"],[de(d,"Asie"),"Londres"],[de(d,"Londres"),"New York"]]
-      .forEach(([ref,n])=>out.push(...amdSession(ref,de(d,n))));
-  }
-  return out;
-}
 function showTrend(c){
   $("trend").replaceChildren(...[["H1",trendOf(hourly(c),50)],["H4",trendOf(h4(c),20)]].map(([n,t])=>
     el("div","Tendance "+n+" : "+t,t==="haussière"?"up":t==="baissière"?"down":"warn")),el("small","Indication simple (moyenne mobile), pas un signal."));
@@ -609,17 +571,17 @@ function iaDraw(c,lv){
     iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
     iaSeries=iaChart.addCandlestickSeries({lastValueVisible:false});
     $("iac").style.position="relative"; $("iac").appendChild(priceTag);
-    iaSeries.attachPrimitive(obPrimitive); iaSeries.attachPrimitive(amdPrimitive);
+    iaSeries.attachPrimitive(obPrimitive); iaSeries.attachPrimitive(liqPrimitive);
   }
-  amdZones=amd(c,Date.now()/1000);
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
+  iaSeries.setMarkers(lv.marks.map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})));
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
-  obZones=lv.buy.map(z=>Object.assign({label:"OB achat",color:"38,166,154"},z))
-    .concat(lv.sell.map(z=>Object.assign({label:"OB vente",color:"239,83,80"},z)));
-  lv.liq.forEach(z=>add(z.price,z.dir>0?"Liquidité haute":"Liquidité basse","#ff4fd8",3));
+  obZones=lv.buy.map(z=>Object.assign({color:"38,166,154"},z,{label:"OB achat "+"★".repeat(z.stars)}))
+    .concat(lv.sell.map(z=>Object.assign({color:"239,83,80"},z,{label:"OB vente "+"★".repeat(z.stars)})));
+  liqZones=lv.liq;
   if(lv.dense){ add(lv.dense.hi,"Zone dense","#90a4ae",1); add(lv.dense.lo,"","#90a4ae",1) }
   if(!iaData) iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
 }
@@ -666,11 +628,11 @@ async function iaAnalyse(){
 // zones calculées à partir des bougies : affichées même si l'IA ne répond pas
 function iaZones(lv){
   const rows=[], zone=z=>z.lo.toFixed(2)+" – "+z.hi.toFixed(2);
-  lv.sell.forEach(z=>rows.push(["OB vente",zone(z),z.lo]));
-  lv.buy.forEach(z=>rows.push(["OB achat",zone(z),z.hi]));
+  lv.sell.forEach(z=>rows.push(["OB vente "+"★".repeat(z.stars),zone(z),z.lo]));
+  lv.buy.forEach(z=>rows.push(["OB achat "+"★".repeat(z.stars),zone(z),z.hi]));
   if(lv.pdh!=null) rows.push(["PDH",lv.pdh.toFixed(2),lv.pdh]);
   if(lv.pdl!=null) rows.push(["PDL",lv.pdl.toFixed(2),lv.pdl]);
-  lv.liq.forEach(z=>rows.push([z.dir>0?"Liquidité haute":"Liquidité basse",z.price.toFixed(2),z.price]));
+  lv.liq.forEach(z=>rows.push([(z.dir>0?"$$ au-dessus":"$$ en dessous")+" ×"+z.touches,z.price.toFixed(2),z.price]));
   rows.sort((a,b)=>b[2]-a[2]);
   const t=document.createElement("table");
   const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
@@ -680,18 +642,22 @@ function iaZones(lv){
 }
 // le plan affiché est-il encore valable ? (bougies ouvertes après l'analyse + dernier prix)
 let plan=null;
-function planState(s,made){
+function planState(s,made,depart){
   const c=iaData.c, after=c.filter(b=>b.time>=made), price=c[c.length-1].close;
   after.push({high:price,low:price});
   let inTrade=false;
   for(const b of after){
     const adverse=s.dir>0?b.low:b.high, favor=s.dir>0?b.high:b.low;
     if(!inTrade){
-      const entry=(b.low<=s.e&&b.high>=s.e), target=s.tps.length&&(favor-s.tps[0])*s.dir>=0;
+      const entry=(b.low<=s.e&&b.high>=s.e), target=s.tps.length&&(favor-s.tps[0])*s.dir>=0&&(depart-s.tps[0])*s.dir<0;
       if((adverse-s.sl)*s.dir<=0) return ["SL dépassé : plan annulé","down"];
       if(target&&entry) return ["entrée et TP1 dans la même bougie : à vérifier","warn"];
       if(target) return ["TP1 atteint sans entrée : plan périmé","down"];
-      if(entry) inTrade=true;
+      if(entry){
+        inTrade=true;
+        // prix déjà au-delà du TP1 au départ : l'ordre dans la bougie d'entrée est inconnu
+        if((depart-s.tps[0])*s.dir>=0 && (favor-s.tps[0])*s.dir>=0 && (adverse-s.sl)*s.dir>0) continue;
+      }
     }
     if(inTrade){
       if((adverse-s.sl)*s.dir<=0) return ["entrée puis SL touchés","down"];
@@ -704,7 +670,7 @@ function checkPlans(){
   const box=$("planstate"); if(!box||!plan||!iaData) return;
   const age=Math.round((Date.now()-plan.at)/60000);
   const lines=[el("div","Analyse faite il y a "+age+" min"+(age>60?" : ancienne, relance avant toute décision.":"."),age>60?"gap warn":"gap")];
-  plan.sig.forEach(s=>{ const [text,cls]=planState(s,plan.at/1000); lines.push(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+text,"gap "+cls)) });
+  plan.sig.forEach(s=>{ const [text,cls]=planState(s,plan.at/1000,plan.prix); lines.push(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+text,"gap "+cls)) });
   box.replaceChildren(...lines);
 }
 setInterval(checkPlans,30000);
@@ -719,7 +685,7 @@ function iaShow(a){
   sig.forEach(s=>line([s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tps[0]??"",s.tps[1]??"",s.tps[2]??"",s.r.toFixed(2)]));
   if(!sig.length) line(["ATTENDRE","—","—","—","—","—","—"]);
   const suivi=el("div"); suivi.id="planstate"; box.append(suivi,t);
-  if(iaData){ plan={at:Date.now(),sig}; checkPlans() }
+  if(iaData){ plan={at:Date.now(),sig,prix:iaData.c[iaData.c.length-1].close}; checkPlans() }
   sig.forEach(s=>box.append(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+s.why,"gap")));
   (a.annonce||[]).forEach(x=>box.append(el("div",x.scenario+" → "+x.plan,"gap")));
 }
