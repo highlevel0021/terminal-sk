@@ -70,10 +70,22 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <div id="trend"></div>
   <div id="regime"></div>
     <small>Sessions en hiver, heure UTC+1 : Asie 01:00–10:00 · Londres 09:00–18:00 · New York 14:00–23:00</small>
+  <details id="mine"><summary>📒 Mon journal de trades</summary>
+    <div id="alist"></div>
+    <strong>Mes vrais trades (à la main)</strong><br>
+    <select id="msens"><option value="1">ACHAT</option><option value="-1">VENTE</option></select>
+    <input id="me" inputmode="decimal" placeholder="Prix d'entrée">
+    <input id="msl" inputmode="decimal" placeholder="SL">
+    <input id="mtp" inputmode="decimal" placeholder="TP">
+    <input id="mlot" inputmode="decimal" value="0.01" placeholder="Lot">
+    <button id="madd">Enregistrer le trade</button> <button id="mcsv">Sauvegarder (CSV)</button>
+    <div><small id="mmsg"></small></div>
+    <div id="mlist"></div>
+  </details>
   <div id="iac"></div>
   <div id="iaout"></div>
   <div id="iazones"></div>
-  <details id="journal"><summary>Journal des signaux</summary><div id="jbody"></div></details>
+  <details id="journal"><summary>Journal des signaux de l'IA</summary><div id="jbody"></div></details>
   <small class="warn">Analyse générée par une IA, jamais testée sur l'historique : vérifie chaque niveau. Pendant une annonce, spread et glissement augmentent.</small>
 </section>
 <section id="macro">
@@ -801,8 +813,10 @@ function showEngine(c,m,forming){
       el("div","SL "+last.sl+" · TP1 "+last.tp1+" · TP2 "+last.tp2+" · TP3 "+last.tp3),
       el("div",last.why+" · "+heure(last.time+900),"gap"),
       el("div",annonce?"⚠️ Annonce proche : n'entre pas.":actif?"✅ Encore proche de l'entrée":"⛔ Passé ("+(last.res==="en cours"?"prix parti ou signal ancien":last.res+" touché")+") : n'entre pas.","gap warn"));
+    const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(last); if(actif&&!annonce) card.append(pris);
     kids.push(card);
   }else kids.push(el("div","Aucun signal sur les bougies chargées.","gap"));
+  noterAuto(forming?c.slice(0,-1):c,m.signals);
   const be=suiviBE(c,m.signals); annoncerBE(be);
   be.forEach(x=>kids.push(el("div",beTexte(x),"card warn")));
   const avec=bilan(m.filtres), sans=bilan(m.tous);
@@ -1018,6 +1032,79 @@ $("fcont").onchange=()=>{ store.set("fcont",$("fcont").checked?"1":"0"); if(iaDa
 $("ftend").checked=store.get("ftend")!=="0";
 $("ftend").onchange=()=>{ store.set("ftend",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 showJournal();
+// JOURNAL AUTOMATIQUE : chaque signal nouveau est noté, puis son résultat (TP1, SL, ou BE après +1R)
+function noterAuto(c,signaux){
+  let l; try{ l=JSON.parse(store.get("auto"))||[] }catch(e){ l=[] }
+  // seuls les signaux à partir de la mise en service comptent : le passé reste dans le test
+  let debut=+store.get("autoDebut"); if(!debut){ debut=Math.floor(Date.now()/1000)-900; store.set("autoDebut",String(debut)) }
+  for(const s of signaux)
+    if(s.time+900>=debut && !l.some(x=>x.time===s.time&&x.dir===s.dir&&!x.cont===!s.cont)) l.push({time:s.time,dir:s.dir,e:s.e,sl:s.sl,tp1:s.tp1,cont:s.cont,r:null});
+  for(const x of l){
+    if(x.r!==null) continue;
+    const i=c.findIndex(b=>b.time===x.time); if(i<0) continue;
+    const o=issue(c,Object.assign({},x,{i}),true); if(o) x.r=+o.r.toFixed(2);
+  }
+  l.sort((a,b)=>a.time-b.time); l=l.slice(-500); store.set("auto",JSON.stringify(l));
+  const nom=x=>x.r===null?"en cours":x.r>0.5?"TP1":x.r<-0.5?"SL":"BE";
+  const fin=l.filter(x=>x.r!==null), n=k=>fin.filter(x=>nom(x)===k).length, total=fin.reduce((t,x)=>t+x.r,0);
+  const table=document.createElement("table");
+  const line=v=>{ const tr=table.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Heure","Sens","Entrée","Résultat"]);
+  l.slice(-20).reverse().forEach(x=>line([heure(x.time+900),x.dir>0?"ACHAT":"VENTE",x.e,nom(x)]));
+  $("alist").replaceChildren(el("strong","Signaux notés tout seuls depuis le "+heure(debut+900)),
+    el("div",fin.length?fin.length+" terminés · "+n("TP1")+" TP1 · "+n("SL")+" SL · "+n("BE")+" BE · total "+total.toFixed(2)+" R":"Aucun signal terminé pour l'instant.",total<0?"down":total>0?"up":""),
+    table, el("small","Calculé au prix du signal, avec le BE à 1R. Ce ne sont pas tes ordres réels."));
+}
+// MON JOURNAL : les trades réellement pris, gardés dans ce navigateur
+function mesTrades(){ try{ return JSON.parse(store.get("mesTrades"))||[] }catch(e){ return [] } }
+function garderTrades(l){
+  try{ localStorage.setItem("mesTrades",JSON.stringify(l)); return true }
+  catch(e){ $("mmsg").textContent="⚠️ Ce navigateur refuse d'enregistrer : le trade n'est pas sauvegardé."; return false }
+}
+const nombre=v=>Number(String(v).trim().replace(",","."));
+const resultat=t=>{ const d=(t.sortie-t.e)*t.dir; return {r:d/Math.abs(t.e-t.sl),usd:d*t.lot*100} };
+function remplir(s){ $("msens").value=String(s.dir); $("me").value=s.e; $("msl").value=s.sl; $("mtp").value=s.tp1; $("mine").open=true; $("mmsg").textContent="Corrige avec ton vrai prix d'entrée, puis enregistre."; $("mine").scrollIntoView&&$("mine").scrollIntoView() }
+function ajouterTrade(){
+  const t={id:Date.now(),dir:+$("msens").value,e:nombre($("me").value),sl:nombre($("msl").value),tp:nombre($("mtp").value),lot:nombre($("mlot").value),sortie:null};
+  if(!(t.e>0&&t.sl>0&&t.tp>0&&t.lot>0)){ $("mmsg").textContent="Remplis entrée, SL, TP et lot."; return }
+  if((t.e-t.sl)*t.dir<=0||(t.tp-t.e)*t.dir<=0){ $("mmsg").textContent="SL ou TP du mauvais côté pour ce sens."; return }
+  if(!garderTrades(mesTrades().concat(t))) return;
+  ["me","msl","mtp"].forEach(i=>$(i).value=""); $("mmsg").textContent="Trade enregistré."; showMine();
+}
+function fermer(id,sortie){
+  if(!(sortie>0)) return;
+  const l=mesTrades(), t=l.find(x=>x.id===id); if(!t) return;
+  t.sortie=sortie; if(garderTrades(l)) showMine();
+}
+function showMine(){
+  const l=mesTrades(), finis=l.filter(t=>t.sortie!=null);
+  const jour=t=>new Date(t).toLocaleDateString("fr-FR",{timeZone:"Africa/Porto-Novo"});
+  const res=finis.map(resultat), g=res.filter(x=>x.r>0.1).length, p=res.filter(x=>x.r<-0.1).length;
+  const r=res.reduce((a,x)=>a+x.r,0), usd=res.reduce((a,x)=>a+x.usd,0);
+  const kids=[el("div",finis.length?finis.length+" terminés · "+g+" gagnés · "+p+" perdus · "+(finis.length-g-p)+" à zéro · total "+r.toFixed(2)+" R, "+usd.toFixed(2)+" $":"Aucun trade terminé.",r<0?"down":r>0?"up":"")];
+  if(finis.filter(t=>jour(t.id)===jour(Date.now())&&resultat(t).r<-0.1).length>=2) kids.push(el("div","🛑 2 pertes aujourd'hui : arrête-toi pour la journée.","card warn"));
+  for(const t of [...l].reverse().slice(0,30)){
+    const c=el("div",undefined,"card");
+    c.append(el("div",(t.dir>0?"ACHAT ":"VENTE ")+t.e+" · "+t.lot+" lot · "+jour(t.id)),el("div","SL "+t.sl+" · TP "+t.tp,"gap"));
+    const bouton=(nom,f)=>{ const b=el("button",nom); b.onclick=f; c.append(b) };
+    if(t.sortie==null){
+      bouton("TP touché",()=>fermer(t.id,t.tp)); bouton("SL touché",()=>fermer(t.id,t.sl)); bouton("BE",()=>fermer(t.id,t.e));
+      bouton("Autre prix",()=>fermer(t.id,nombre(prompt("Prix de sortie ?")||"")));
+    }else{
+      const x=resultat(t); c.append(el("div","Sortie "+t.sortie+" : "+x.r.toFixed(2)+" R, "+x.usd.toFixed(2)+" $",x.r>0.1?"up":x.r<-0.1?"down":"warn"));
+    }
+    bouton("Supprimer",()=>{ if(confirm("Supprimer ce trade ?")){ garderTrades(mesTrades().filter(x=>x.id!==t.id)); showMine() } });
+    kids.push(c);
+  }
+  $("mlist").replaceChildren(...kids);
+}
+// copie de sauvegarde, lisible dans Excel
+function exporter(){
+  const lignes=[["date","sens","entree","sl","tp","lot","sortie","R","dollars"]].concat(mesTrades().map(t=>{ const x=t.sortie==null?null:resultat(t);
+    return [new Date(t.id).toISOString(),t.dir>0?"ACHAT":"VENTE",t.e,t.sl,t.tp,t.lot,t.sortie??"",x?x.r.toFixed(2):"",x?x.usd.toFixed(2):""] }));
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([lignes.map(x=>x.join(";")).join("\n")],{type:"text/csv"})); a.download="mes-trades.csv"; a.click();
+}
+$("madd").onclick=ajouterTrade; $("mcsv").onclick=exporter; showMine();
 // prix actualisés toutes les 5 min quand le marché est ouvert, et dès sa réouverture
 let wasOpen=marketStatus(), lastLoad=0;
 async function iaTick(){
