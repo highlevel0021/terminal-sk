@@ -68,6 +68,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <div id="iac"></div>
   <div id="iaout"></div>
   <div id="iazones"></div>
+  <details id="journal"><summary>Journal des signaux</summary><div id="jbody"></div></details>
   <small class="warn">Analyse générée par une IA, jamais testée sur l'historique : vérifie chaque niveau. Pendant une annonce, spread et glissement augmentent.</small>
 </section>
 <section id="macro">
@@ -380,8 +381,8 @@ const obRenderer={draw(target){
       const left=Math.max(0,x*hr), y=top*vr, h=Math.max(1,(bot-top)*vr);
       ctx.fillStyle="rgba("+z.color+",0.22)"; ctx.fillRect(left,y,bitmapSize.width-left,h);
       ctx.strokeStyle="rgba("+z.color+",0.7)"; ctx.strokeRect(left,y,bitmapSize.width-left,h);
-      ctx.fillStyle="rgb("+z.color+")"; ctx.font=Math.round(11*vr)+"px sans-serif"; ctx.textAlign="right";
-      ctx.fillText(z.label,bitmapSize.width-4*hr,y-3*vr);
+      ctx.fillStyle="rgb("+z.color+")"; ctx.font=Math.round(11*vr)+"px sans-serif"; ctx.textAlign="left";
+      ctx.fillText(z.label,left+4*hr,y-3*vr);
     });
   });
 }};
@@ -392,8 +393,8 @@ const liqRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,me
     if(x===null||y===null) return;
     ctx.strokeStyle=ctx.fillStyle="#ff4fd8"; ctx.lineWidth=1; ctx.setLineDash([5,4]);
     ctx.beginPath(); ctx.moveTo(Math.max(0,x),y); ctx.lineTo(mediaSize.width,y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.font="11px sans-serif"; ctx.textAlign="right"; ctx.textBaseline=z.dir>0?"bottom":"top";
-    ctx.fillText("$$ à prendre ×"+z.touches,mediaSize.width-4,z.dir>0?y-2:y+2);
+    ctx.font="11px sans-serif"; ctx.textAlign="left"; ctx.textBaseline=z.dir>0?"bottom":"top";
+    ctx.fillText("$$ à prendre ×"+z.touches,Math.min(Math.max(0,x)+4,mediaSize.width-110),z.dir>0?y-2:y+2);
   });
 }) }};
 const liqPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>liqRenderer}]};
@@ -446,8 +447,8 @@ function levels(c){
   // début et fin de chaque session, à l'heure locale de la place
   const sessions=[["Asie","Asia/Tokyo",9,18,"#b388ff"],["Londres","Europe/London",8,17,"#4fc3f7"],["NY","America/New_York",8,17,"#ffb74d"]], marks=[];
   c.forEach(b=>sessions.forEach(([n,tz,from,to,color])=>{ const p=localParts(b.time,tz);
-    if(+p.hour===from && p.minute==="00") marks.push({time:b.time,name:"Début "+n,color,start:true});
-    if(+p.hour===to-1 && p.minute==="45") marks.push({time:b.time,name:"Fin "+n,color,start:false}) }));
+    if(+p.hour===from && p.minute==="00") marks.push({time:b.time,name:n==="Londres"?"LDN":n,color,start:true});
+    if(+p.hour===to-1 && p.minute==="45") marks.push({time:b.time,name:n==="Londres"?"LDN":n,color,start:false}) }));
   // OB : dernière bougie opposée avant une impulsion d'au moins 1,5 ATR, jamais retestée
   const buy=[], sell=[], price=c[c.length-1].close;
   for(let i=14;i<c.length-4;i++){
@@ -600,7 +601,7 @@ async function iaLoad(){
   if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
   const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse().filter(b=>marketOpen(b.time));
   if(c.length<50) throw new Error("pas assez de bougies de marché ouvert");
-  const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans();
+  const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans(); showJournal();
   const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
   if(!marketOpen(Date.now()/1000)) return "Marché fermé : graphique arrêté à la dernière bougie de marché ouvert.";
   return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
@@ -666,6 +667,51 @@ function planState(s,made,depart){
   }
   return inTrade?["entrée touchée","up"]:["en attente de l'entrée","warn"];
 }
+// journal : chaque signal est enregistré dans ce navigateur, puis suivi avec les bougies suivantes
+function lireJournal(){ try{ return JSON.parse(store.get("journal"))||[] }catch(e){ return [] } }
+function noterSignaux(sig,made,depart){
+  const j=lireJournal();
+  sig.forEach(x=>{
+    if(!x.tps.length) return;
+    // pas de doublon tant qu'un signal presque identique est encore ouvert
+    if(j.some(y=>!y.fin&&y.dir===x.dir&&Math.abs(y.e-x.e)<=1)) return;
+    j.push({made,depart,dir:x.dir,e:x.e,sl:x.sl,tp:x.tps[0],r:x.r,etat:"en attente",fin:false});
+  });
+  store.set("journal",JSON.stringify(j.slice(-300)));
+}
+function suivre(x,c){
+  if(c[0].time>x.made) return {etat:"données trop anciennes",fin:true};
+  let dedans=false;
+  for(const b of c){
+    if(b.time<x.made) continue;
+    const bas=x.dir>0?b.low:b.high, haut=x.dir>0?b.high:b.low;
+    let entreeIci=false;
+    if(!dedans){
+      // jamais déclenché après 24 h : le signal expire
+      if(b.time-x.made>86400) return {etat:"jamais déclenché",fin:true};
+      if(x.e<=x.depart ? b.low<=x.e : b.high>=x.e){ dedans=true; entreeIci=true }
+      else continue;
+    }
+    // SL d'abord : si SL et TP1 sont dans la même bougie, on compte la perte
+    if((bas-x.sl)*x.dir<=0) return {etat:"SL",fin:true};
+    // TP1 ignoré dans la bougie d'entrée : on ne sait pas s'il est venu avant
+    if(!entreeIci && (haut-x.tp)*x.dir>=0) return {etat:"TP1",fin:true};
+  }
+  return {etat:dedans?"en cours":"en attente",fin:false};
+}
+function showJournal(){
+  const j=lireJournal();
+  if(iaData){ j.forEach(x=>{ if(!x.fin) Object.assign(x,suivre(x,iaData.c)) }); store.set("journal",JSON.stringify(j)) }
+  const tp=j.filter(x=>x.etat==="TP1"), sl=j.filter(x=>x.etat==="SL"), n=tp.length+sl.length;
+  const total=tp.reduce((t,x)=>t+x.r,0)-sl.length;
+  const t=document.createElement("table");
+  const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Date","Sens","Entrée","Résultat"]);
+  j.slice(-20).reverse().forEach(x=>line([new Date(x.made*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}),x.dir>0?"ACHAT":"VENTE",x.e,x.etat]));
+  $("jbody").replaceChildren(
+    el("div",n?n+" trades terminés · "+tp.length+" TP1 · "+sl.length+" SL · réussite "+Math.round(100*tp.length/n)+" % · total "+(total>0?"+":"")+total.toFixed(2)+" R":"Aucun trade terminé pour l'instant."),
+    el("small",(n<30?"Moins de 30 trades : trop peu pour conclure. ":"")+"Entrée comptée dès que le prix la touche, sans vérifier la condition de l'IA. Spread non compté."),t);
+}
 function checkPlans(){
   const box=$("planstate"); if(!box||!plan||!iaData) return;
   const age=Math.round((Date.now()-plan.at)/60000);
@@ -685,7 +731,7 @@ function iaShow(a){
   sig.forEach(s=>line([s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tps[0]??"",s.tps[1]??"",s.tps[2]??"",s.r.toFixed(2)]));
   if(!sig.length) line(["ATTENDRE","—","—","—","—","—","—"]);
   const suivi=el("div"); suivi.id="planstate"; box.append(suivi,t);
-  if(iaData){ plan={at:Date.now(),sig,prix:iaData.c[iaData.c.length-1].close}; checkPlans() }
+  if(iaData){ plan={at:Date.now(),sig,prix:iaData.c[iaData.c.length-1].close}; checkPlans(); noterSignaux(sig,plan.at/1000,plan.prix); showJournal() }
   sig.forEach(s=>box.append(el("div",(s.dir>0?"Achat ":"Vente ")+s.e+" : "+s.why,"gap")));
   (a.annonce||[]).forEach(x=>box.append(el("div",x.scenario+" → "+x.plan,"gap")));
 }
@@ -703,6 +749,7 @@ async function iaGo(){
 }
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
 $("iago").onclick=iaGo;
+showJournal();
 // prix actualisés toutes les 5 min quand le marché est ouvert, et dès sa réouverture
 let wasOpen=marketStatus(), lastLoad=0;
 async function iaTick(){
