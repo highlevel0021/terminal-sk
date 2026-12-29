@@ -62,6 +62,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   </details>
   <div><input id="evt" placeholder="Annonce à venir (ex. NFP 14h30, consensus 150k)"><button id="iago">Analyser XAU/USD M15</button></div>
   <small id="iast"></small>
+  <label style="font-size:13px"><input type="checkbox" id="ftend" checked style="width:auto;margin-right:6px">Filtre tendance H1/H4</label>
   <div id="engine"></div>
   <div id="trend"></div>
   <div id="regime"></div>
@@ -400,9 +401,10 @@ const liqRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,me
 }) }};
 const liqPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>liqRenderer}]};
 let iaChart=null, iaSeries=null, iaLines=[];
+const FMT={};
 function localParts(t,tz){
   const o={};
-  new Intl.DateTimeFormat("en-CA",{timeZone:tz,hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})
+  (FMT[tz]||(FMT[tz]=new Intl.DateTimeFormat("en-CA",{timeZone:tz,hourCycle:"h23",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"})))
     .formatToParts(new Date(t*1000)).forEach(p=>o[p.type]=p.value);
   return o;
 }
@@ -668,6 +670,31 @@ function moteur(c){
   }
   return {zones:zones.filter(z=>!z.dead),events,signals,trend,highs,lows};
 }
+// tendances H1 (EMA 50) et H4 (EMA 20) telles qu'on les connaissait à la clôture de chaque bougie
+function tendances(c){
+  const suite=(n,cle)=>{ const k=2/(n+1), e=[]; let dernier=null;
+    return b=>{ const id=cle(b.time);
+      if(id!==dernier){ e.push(e.length?b.close*k+e[e.length-1]*(1-k):b.close); dernier=id }
+      else e[e.length-1]=e.length>1?b.close*k+e[e.length-2]*(1-k):b.close;
+      if(e.length<n+5) return 0;
+      const now=e[e.length-1], avant=e[e.length-6];
+      return b.close>now&&now>avant?1:b.close<now&&now<avant?-1:0 } };
+  const h1=suite(50,t=>Math.floor(t/3600)), h4=suite(20,t=>tradingDay(t)+"/"+Math.floor(((+localParts(t,"America/New_York").hour+7)%24)/4));
+  return c.map(b=>[h1(b),h4(b)]);
+}
+// résultat d'une liste de signaux terminés, spread compté
+function bilan(liste){
+  const fin=liste.filter(s=>s.res!=="en cours"), tp=fin.filter(s=>s.res==="TP1").length;
+  const total=fin.reduce((t,s)=>t+(s.res==="TP1"?1.5:-1)-SPREAD/Math.abs(s.e-s.sl),0);
+  return {n:fin.length,tp,sl:fin.length-tp,total,texte:fin.length+" signaux terminés, "+tp+" TP1, "+(fin.length-tp)+" SL, total "+(total>0?"+":"")+total.toFixed(1)+" R"};
+}
+// filtre : H1 dans le sens du signal et H4 pas à l'opposé
+function filtrer(m,c){
+  const t=tendances(c);
+  m.tous=m.signals;
+  m.filtres=m.tous.filter(s=>t[s.i][0]===s.dir && t[s.i][1]!==-s.dir);
+  if($("ftend").checked) m.signals=m.filtres;
+}
 // affichage du moteur SK
 let vu=store.get("vuSignal")|0, aiLast=0, aiBusy=false;
 const heure=t=>new Date(t*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -693,10 +720,10 @@ function showEngine(c,m,forming){
       el("div",annonce?"⚠️ Annonce proche : n'entre pas.":actif?"✅ Encore proche de l'entrée":"⛔ Passé ("+(last.res==="en cours"?"prix parti ou signal ancien":last.res+" touché")+") : n'entre pas.","gap warn"));
     kids.push(card);
   }else kids.push(el("div","Aucun signal sur les bougies chargées.","gap"));
-  const tp=m.signals.filter(s=>s.res==="TP1"), sl=m.signals.filter(s=>s.res==="SL"), n=tp.length+sl.length;
-  const total=m.signals.reduce((t,s)=>s.res==="en cours"?t:t+(s.res==="TP1"?1.5:-1)-SPREAD/Math.abs(s.e-s.sl),0);
-  if(n) kids.push(el("div","Test sur les bougies chargées (depuis le "+heure(c[0].time)+") : "+n+" signaux terminés, "+tp.length+" TP1, "+sl.length+" SL, total "+(total>0?"+":"")+total.toFixed(1)+" R (spread compté)",total>0?"up":"down"),
-    el("small",(n<30?"Trop peu de trades pour conclure. ":"")+"Période courte : ce n'est pas une preuve de rentabilité."));
+  const avec=bilan(m.filtres), sans=bilan(m.tous);
+  if(sans.n) kids.push(el("strong","Test sur les bougies chargées, depuis le "+heure(c[0].time)+" (spread compté)"),
+    el("div","Avec filtre : "+avec.texte,avec.total>0?"up":"down"), el("div","Sans filtre : "+sans.texte,sans.total>0?"up":"down"),
+    el("small","Période courte et peu de trades : ce n'est pas une preuve de rentabilité."));
   const d=el("details"), t=document.createElement("table");
   const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
   line(["Heure","Sens","Entrée","SL","TP1","Résultat"]);
@@ -742,7 +769,8 @@ async function iaLoad(){
   const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse().filter(b=>marketOpen(b.time));
   if(c.length<50) throw new Error("pas assez de bougies de marché ouvert");
   const now=Date.now()/1000, forming=c[c.length-1].time+900>now?c[c.length-1]:null;
-  const m=moteur(forming?c.slice(0,-1):c), lv=levels(c);
+  const clos=forming?c.slice(0,-1):c, m=moteur(clos), lv=levels(c);
+  filtrer(m,clos);
   const pick=d=>m.zones.filter(z=>z.dir===d).sort((a,b)=>Math.abs((a.lo+a.hi)/2-lv.price)-Math.abs((b.lo+b.hi)/2-lv.price)).slice(0,3);
   lv.buy=pick(1); lv.sell=pick(-1); lv.m=m;
   iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans(); showJournal();
@@ -895,6 +923,8 @@ async function iaGo(){
 }
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
 $("iago").onclick=iaGo;
+$("ftend").checked=store.get("ftend")!=="0";
+$("ftend").onchange=()=>{ store.set("ftend",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 showJournal();
 // prix actualisés toutes les 5 min quand le marché est ouvert, et dès sa réouverture
 let wasOpen=marketStatus(), lastLoad=0;
