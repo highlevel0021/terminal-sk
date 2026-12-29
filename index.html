@@ -396,7 +396,7 @@ const amdRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx})=
     ctx.fillStyle="rgba("+z.color+",0.10)"; ctx.fillRect(x,y1,w,y2-y1);
     ctx.strokeStyle="rgb("+z.color+")"; ctx.lineWidth=1; ctx.strokeRect(x,y1,w,y2-y1);
     ctx.fillStyle="rgb("+z.color+")"; ctx.font="bold 11px sans-serif"; ctx.textBaseline="bottom";
-    ctx.fillText(z.label,x+2,y1-2);
+    const bas=z.label==="Man"; ctx.textBaseline=bas?"top":"bottom"; ctx.fillText(z.label,x+2,bas?y2+2:y1-2);
   });
 }) }};
 const amdPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>amdRenderer}]};
@@ -548,7 +548,7 @@ function amdBox(label,color,bars){
 function amdSession(ref,trade){
   if(ref.length<8 || !trade.length) return [];
   const hi=Math.max(...ref.map(b=>b.high)), lo=Math.min(...ref.map(b=>b.low));
-  const out=[amdBox("Acc","79,195,247",ref)];
+  const out=[];
   let start=-1, side=0, i=0;
   for(;i<trade.length;i++){
     const b=trade[i];
@@ -564,7 +564,7 @@ function amdSession(ref,trade){
   }
   if(!side || i>=trade.length) return out;
   const man=trade.slice(start,i+1);
-  out.push(amdBox("Man","255,167,38",man));
+  out.push(amdBox("Acc","79,195,247",ref.concat(trade.slice(0,start)).slice(-8)),amdBox("Man","255,167,38",man));
   const extreme=side>0?Math.min(...man.map(b=>b.low)):Math.max(...man.map(b=>b.high)), opposite=side>0?hi:lo, dis=[];
   for(const b of trade.slice(i+1)){
     if(((side>0?b.low:b.high)-extreme)*side<0) break;
@@ -614,7 +614,6 @@ function iaDraw(c,lv){
   amdZones=amd(c,Date.now()/1000);
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
-  iaSeries.setMarkers(lv.marks.map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})));
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
