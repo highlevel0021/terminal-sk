@@ -64,8 +64,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <small id="iast"></small>
   <div id="trend"></div>
   <div id="regime"></div>
-  <div id="amd"></div>
-  <small>Sessions en hiver, heure UTC+1 : Asie 01:00–10:00 · Londres 09:00–18:00 · New York 14:00–23:00</small>
+    <small>Sessions en hiver, heure UTC+1 : Asie 01:00–10:00 · Londres 09:00–18:00 · New York 14:00–23:00</small>
   <div id="iac"></div>
   <div id="iaout"></div>
   <div id="iazones"></div>
@@ -385,6 +384,22 @@ const obRenderer={draw(target){
   });
 }};
 const obPrimitive={paneViews:()=>[{zOrder:()=>"bottom",renderer:()=>obRenderer}]};
+// cadres Acc / Man / Dis
+let amdZones=[];
+const amdRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx})=>{
+  const ts=iaChart.timeScale(), half=ts.options().barSpacing/2;
+  amdZones.forEach(z=>{
+    const x1=ts.timeToCoordinate(z.from+3600), x2=ts.timeToCoordinate(z.to+3600);
+    const y1=iaSeries.priceToCoordinate(z.hi), y2=iaSeries.priceToCoordinate(z.lo);
+    if(x1===null||x2===null||y1===null||y2===null) return;
+    const x=x1-half, w=x2-x1+2*half;
+    ctx.fillStyle="rgba("+z.color+",0.10)"; ctx.fillRect(x,y1,w,y2-y1);
+    ctx.strokeStyle="rgb("+z.color+")"; ctx.lineWidth=1; ctx.strokeRect(x,y1,w,y2-y1);
+    ctx.fillStyle="rgb("+z.color+")"; ctx.font="bold 11px sans-serif"; ctx.textBaseline="bottom";
+    ctx.fillText(z.label,x+2,y1-2);
+  });
+}) }};
+const amdPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>amdRenderer}]};
 let iaChart=null, iaSeries=null, iaLines=[];
 function localParts(t,tz){
   const o={};
@@ -520,71 +535,55 @@ function showRegime(c){
     ...m.map(t=>el("div",t)),
     el("small","Calcul automatique avec des seuils simples : un contexte, pas un signal."));
 }
-// AMD par session : la session précédente fait l'accumulation, la session en cours la manipule puis distribue
+// AMD : affichage seul (aucun signal). La session précédente fait l'accumulation, la session en cours la manipule puis distribue
 // Asie : range de New York la veille · Londres (dès 8 h) : range d'Asie · New York (dès 8 h) : range de Londres
 function phase(b){
   const day=tradingDay(b.time), ny=localParts(b.time,"America/New_York"), ld=localParts(b.time,"Europe/London");
   if(ny.year+"-"+ny.month+"-"+ny.day===day && +ny.hour>=8 && +ny.hour<17) return "New York";
   return ld.year+"-"+ld.month+"-"+ld.day===day && +ld.hour>=8 ? "Londres" : "Asie";
 }
-function amdSession(ref,trade,apres,atr){
-  if(!trade.length) return {etape:"pas encore commencée"};
-  if(ref.length<8) return {etape:"pas assez de bougies d'accumulation"};
-  const hi=Math.max(...ref.map(b=>b.high)), lo=Math.min(...ref.map(b=>b.low)), out={haut:hi,bas:lo};
-  let side=0, extreme=0, i=0;
+function amdBox(label,color,bars){
+  return {label,color,from:bars[0].time,to:bars[bars.length-1].time,hi:Math.max(...bars.map(b=>b.high)),lo:Math.min(...bars.map(b=>b.low))};
+}
+function amdSession(ref,trade){
+  if(ref.length<8 || !trade.length) return [];
+  const hi=Math.max(...ref.map(b=>b.high)), lo=Math.min(...ref.map(b=>b.low));
+  const out=[amdBox("Acc","79,195,247",ref)];
+  let start=-1, side=0, i=0;
   for(;i<trade.length;i++){
     const b=trade[i];
     if(!side){
       const up=b.high>hi, down=b.low<lo;
-      if(up&&down) return Object.assign(out,{etape:"les deux côtés balayés : pas de trade"});
+      if(up&&down) return out;
       if(!up&&!down) continue;
       // ouverture déjà hors du range : ce n'est pas un faux cassage
-      if(i===0&&(b.open>hi||b.open<lo)) return Object.assign(out,{etape:"ouverture hors du range : pas de trade"});
-      side=up?-1:1; extreme=up?b.high:b.low;
+      if(i===0&&(b.open>hi||b.open<lo)) return out;
+      side=up?-1:1; start=i;
     }
-    extreme=side>0?Math.min(extreme,b.low):Math.max(extreme,b.high);
     if(b.close<=hi&&b.close>=lo) break;
   }
-  if(!side) return Object.assign(out,{etape:"en attente de la manipulation"});
-  if(i>=trade.length) return Object.assign(out,{etape:"cassure du "+(side>0?"bas":"haut")+" pas réintégrée : attendre"});
-  const e=trade[i].close, sl=+(extreme-side*atr*0.5).toFixed(2), opposite=side>0?hi:lo;
-  const tps=[(hi+lo)/2,opposite,opposite+side*(hi-lo)].map(v=>+v.toFixed(2)).filter(v=>(v-e)*side>0);
-  Object.assign(out,{dir:side,entree:e,sl,tps,heure:trade[i].time});
-  for(const b of apres.filter(b=>b.time>trade[i].time)){
-    if(((side>0?b.low:b.high)-sl)*side<=0) return Object.assign(out,{etape:"invalidé : SL touché",fini:true});
-    if(((side>0?b.high:b.low)-opposite)*side>=0) return Object.assign(out,{etape:"distribution terminée : objectif atteint",fini:true});
+  if(!side || i>=trade.length) return out;
+  const man=trade.slice(start,i+1);
+  out.push(amdBox("Man","255,167,38",man));
+  const extreme=side>0?Math.min(...man.map(b=>b.low)):Math.max(...man.map(b=>b.high)), opposite=side>0?hi:lo, dis=[];
+  for(const b of trade.slice(i+1)){
+    if(((side>0?b.low:b.high)-extreme)*side<0) break;
+    dis.push(b);
+    if(((side>0?b.high:b.low)-opposite)*side>=0) break;
   }
-  return Object.assign(out,{etape:"manipulation confirmée : distribution "+(side>0?"haussière":"baissière")+" attendue"});
+  if(dis.length) out.push(amdBox("Dis","179,136,255",dis));
+  return out;
 }
+// cadres des deux dernières journées ; seules les bougies terminées comptent
 function amd(c,now){
-  // seules les bougies terminées déclenchent un signal
-  const closed=c.filter(b=>b.time+900<=now); if(closed.length<50) return {sessions:[]};
-  const day=tradingDay(now), veille=[...new Set(closed.map(b=>tradingDay(b.time)))].filter(k=>k<day).pop();
-  const jour=closed.filter(b=>tradingDay(b.time)===day), de=(list,n)=>list.filter(b=>phase(b)===n);
-  const atr=closed.slice(-14).reduce((t,b)=>t+b.high-b.low,0)/14, live=c.filter(b=>b.time+900>now), apres=jour.concat(live);
-  const hier=closed.filter(b=>tradingDay(b.time)===veille), actif=phase({time:now});
-  const sessions=[["Asie",de(hier,"New York")],["Londres",de(jour,"Asie")],["New York",de(jour,"Londres")]]
-    .map(([nom,ref])=>Object.assign({nom},amdSession(ref,de(jour,nom),apres,atr)));
-  const cur=sessions.find(x=>x.nom===actif);
-  return {actif,sessions,dir:cur.dir,fini:cur.fini};
-}
-function showAmd(c){
-  const a=amd(c,Date.now()/1000), box=[el("strong","Accumulation · Manipulation · Distribution")], price=c[c.length-1].close;
-  if(!a.sessions.length) box.push(el("div","données insuffisantes","warn"));
-  for(const x of a.sessions){
-    const en=x.nom===a.actif, d=el("div",undefined,"card");
-    d.append(el("h3",x.nom+(en?" · en cours":"")),el("div",x.etape,x.dir&&!x.fini?(x.dir>0?"up":"down"):"warn"));
-    if(x.haut!==undefined) d.append(el("div","Range de départ : "+x.bas.toFixed(2)+" – "+x.haut.toFixed(2),"gap"));
-    if(x.dir&&!x.fini){
-      const risk=Math.abs(x.entree-x.sl), t=x.tps[Math.min(1,x.tps.length-1)], r=t===undefined?0:Math.abs(t-x.entree)/risk;
-      const loin=Math.abs(price-x.entree)>risk*0.5;
-      d.append(el("div",(x.dir>0?"ACHAT":"VENTE")+" · entrée "+x.entree.toFixed(2)+" · SL "+x.sl+" · TP "+x.tps.join(" / ")),
-        el("div","Signal de "+new Date(x.heure*1000+900000).toLocaleTimeString("fr-FR",{timeZone:"Africa/Porto-Novo",hour:"2-digit",minute:"2-digit"})+" · R "+r.toFixed(2)+(!en?" · session passée : ne pas entrer":loin?" · prix déjà loin : ne pas courir après":r<1?" · rapport trop faible":""),"gap warn"));
-    }
-    box.push(d);
+  const closed=c.filter(b=>b.time+900<=now), days=[...new Set(closed.map(b=>tradingDay(b.time)))];
+  const de=(day,n)=>closed.filter(b=>tradingDay(b.time)===day && phase(b)===n), out=[];
+  for(let k=Math.max(1,days.length-2);k<days.length;k++){
+    const d=days[k];
+    [[de(days[k-1],"New York"),"Asie"],[de(d,"Asie"),"Londres"],[de(d,"Londres"),"New York"]]
+      .forEach(([ref,n])=>out.push(...amdSession(ref,de(d,n))));
   }
-  box.push(el("small","Règles fixes, jamais testées sur l'historique : à essayer sans argent réel."));
-  $("amd").replaceChildren(...box);
+  return out;
 }
 function showTrend(c){
   $("trend").replaceChildren(...[["H1",trendOf(hourly(c),50)],["H4",trendOf(h4(c),20)]].map(([n,t])=>
@@ -610,8 +609,9 @@ function iaDraw(c,lv){
     iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
     iaSeries=iaChart.addCandlestickSeries({lastValueVisible:false});
     $("iac").style.position="relative"; $("iac").appendChild(priceTag);
-    iaSeries.attachPrimitive(obPrimitive);
+    iaSeries.attachPrimitive(obPrimitive); iaSeries.attachPrimitive(amdPrimitive);
   }
+  amdZones=amd(c,Date.now()/1000);
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
   iaSeries.setMarkers(lv.marks.map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})));
@@ -639,7 +639,7 @@ async function iaLoad(){
   if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
   const c=j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse().filter(b=>marketOpen(b.time));
   if(c.length<50) throw new Error("pas assez de bougies de marché ouvert");
-  const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); showAmd(c); checkPlans();
+  const lv=levels(c); iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans();
   const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
   if(!marketOpen(Date.now()/1000)) return "Marché fermé : graphique arrêté à la dernière bougie de marché ouvert.";
   return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
@@ -649,14 +649,13 @@ async function iaAnalyse(){
   if(!key) throw new Error("ajoute ta clé Gemini");
   const {c,lv}=iaData, row=b=>[new Date(b.time*1000).toISOString().slice(5,16),b.open,b.high,b.low,b.close].join(",");
   const report=$("report").textContent;
-  const prompt="Tu es un trader professionnel sur XAU/USD. Ta seule stratégie est AMD (accumulation, manipulation, distribution). Ne propose un signal que si l'état AMD calculé ci-dessous dit manipulation confirmée, et uniquement dans son sens ; sinon liste de signaux vide. Analyse les données ci-dessous. "+
+  const prompt="Tu es un trader professionnel sur XAU/USD. Analyse les données ci-dessous (tendance, structure, order blocks, liquidité, niveaux de la veille, régime) et donne tes signaux d'achat ou de vente. "+
     "N'invente aucune donnée. Si aucun trade n'est propre, renvoie une liste de signaux vide. Les heures sont en UTC. Écris en français.\n"+
     "Le champ biais tient en 8 mots maximum (ex. Baissier prudent, attendre). Le champ strategie fait 5 phrases courtes maximum.\n"+
     'Réponds en JSON : {"biais":"","strategie":"","signaux":[{"sens":"ACHAT ou VENTE","entree":0,"sl":0,"tp1":0,"tp2":0,"tp3":0,"condition":""}],"annonce":[{"scenario":"","plan":""}]}\n'+
     "Pour annonce : si une annonce est indiquée, donne les scénarios au-dessus, en dessous et conforme au consensus, avec le plan et les niveaux ; sinon liste vide.\n"+
     "Si le rapport macro dit qu'un biais n'a pas d'edge prouvé, écris qu'il est non fiable et ne t'en sers pas pour justifier un trade. Cite la date des données macro que tu utilises.\n"+
     "Régime calculé : "+JSON.stringify(regime(hourly(c)))+"\n"+
-    "État AMD calculé : "+JSON.stringify(amd(c,Date.now()/1000))+"\n"+
     "Annonce à venir : "+($("evt").value.trim()||"aucune")+"\n"+
     "Rapport macro : "+(report.startsWith("Aucun")?"non chargé":report.slice(0,6000))+"\n"+
     "Niveaux : "+JSON.stringify({prix:lv.price,PDH:lv.pdh,PDL:lv.pdl,OB_achat:lv.buy,OB_vente:lv.sell,liquidite:lv.liq,zone_dense:lv.dense})+"\n"+
@@ -714,10 +713,7 @@ function iaShow(a){
   const box=$("iaout"); box.replaceChildren(); plan=null;
   const why=el("details"); why.append(el("summary","Voir l'explication"),el("div",a.strategie||"","gap"));
   box.append(el("div",a.biais||"","big"),why);
-  // l'IA ne peut pas contredire la règle AMD calculée ici
-  const state=iaData?amd(iaData.c,Date.now()/1000):{}, all=(a.signaux||[]).map(checkSignal).filter(Boolean);
-  const sig=all.filter(s=>state.dir===s.dir&&!state.fini);
-  if(sig.length<all.length) box.append(el("div","Signal de l'IA écarté : il ne respecte pas l'état AMD actuel.","gap warn"));
+  const sig=(a.signaux||[]).map(checkSignal).filter(Boolean);
   const t=document.createElement("table");
   const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
   line(["Sens","Entrée","SL","TP1","TP2","TP3","R (TP1)"]);
