@@ -701,6 +701,30 @@ function filtrer(m,c){
   m.filtres=m.tous.filter(s=>t[s.i][0]===s.dir && t[s.i][1]!==-s.dir);
   if($("ftend").checked) m.signals=m.filtres;
 }
+// issue d'un signal ; be : SL remonté à l'entrée à la bougie qui suit un gain de 1R
+function issue(c,s,be){
+  const risque=Math.abs(s.e-s.sl), cout=SPREAD/risque; let stop=s.sl, protege=false;
+  for(let i=s.i+1;i<c.length;i++){
+    const bas=s.dir>0?c[i].low:c[i].high, haut=s.dir>0?c[i].high:c[i].low;
+    if((bas-stop)*s.dir<=0) return {r:(protege?0:-1)-cout,perte:!protege};
+    if((haut-s.tp1)*s.dir>=0) return {r:1.5-cout,perte:false};
+    if(be && !protege && (haut-s.e)*s.dir>=(be==="p50"?Math.min(BE_DIST,Math.abs(s.tp1-s.e)):risque)){ protege=true; stop=s.e }
+  }
+  return null;
+}
+// entre l'ouverture de Londres (8 h) et la clôture de New York (17 h)
+function enSession(s){ const t=s.time+900; return +localParts(t,"Europe/London").hour>=8 && +localParts(t,"America/New_York").hour<17 }
+function tableauPertes(c,liste,mi){
+  const table=document.createElement("table");
+  const line=v=>{ const tr=table.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Idée","Trades","Pertes","R / trade","1re moitié","2e moitié"]);
+  for(const [nom,be,sess] of [["Actuel",false,false],["BE à 50 pips","p50",false],["BE à 1R",true,false],["Londres + NY",false,true],["Les deux",true,true]]){
+    const x=liste.filter(s=>!sess||enSession(s)).map(s=>({i:s.i,o:issue(c,s,be)})).filter(y=>y.o);
+    const moy=l=>l.length?(l.reduce((t,y)=>t+y.o.r,0)/l.length).toFixed(2):"—";
+    line([nom,x.length,x.length?Math.round(100*x.filter(y=>y.o.perte).length/x.length)+" %":"—",moy(x),moy(x.filter(y=>y.i<mi)),moy(x.filter(y=>y.i>=mi))]);
+  }
+  return table;
+}
 // test sur un long historique, par type de signal et par moitié de période
 async function testLong(){
   const box=$("longout"), btn=$("testlong"); btn.disabled=true;
@@ -720,9 +744,39 @@ async function testLong(){
         line([nom+f,b.n,b.n?Math.round(100*b.tp/b.n)+" %":"—",moy(x),moy(x.filter(s=>s.i<mi)),moy(x.filter(s=>s.i>=mi))]);
       }
     box.replaceChildren(el("strong","Test du "+heure(c[0].time)+" au "+heure(c[c.length-1].time)),table,
+      el("strong","Réduire les pertes (tous les signaux avec filtre)"), tableauPertes(c,tous.filter(garde),mi),
       el("small","Garde un réglage seulement s'il reste positif sur les deux moitiés, avec au moins 30 trades. Spread compté, glissement non compté. Le passé ne garantit rien."));
   }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
   btn.disabled=false;
+}
+// BE (SL à remonter à l'entrée) : dès +50 pips sur l'or (5 $) ou au TP1, le premier atteint
+const BE_DIST=5;
+function suiviBE(c,signaux){
+  const out=[];
+  for(const s of signaux){
+    if(Date.now()/1000-s.time>86400) continue;
+    const seuil=Math.min(BE_DIST,Math.abs(s.tp1-s.e)); let be=false, fini=false, tp1=false;
+    for(const b of c.slice(s.i+1)){
+      const bas=s.dir>0?b.low:b.high, haut=s.dir>0?b.high:b.low;
+      if(!be){
+        if((bas-s.sl)*s.dir<=0){ fini=true; break }
+        if((haut-s.e)*s.dir>=seuil){ be=true; tp1=(haut-s.tp1)*s.dir>=0 }
+      }else{
+        if((bas-s.e)*s.dir<=0 || (haut-s.tp3)*s.dir>=0){ fini=true; break }
+        if((haut-s.tp1)*s.dir>=0) tp1=true;
+      }
+    }
+    if(be && !fini) out.push({s,tp1});
+  }
+  return out;
+}
+const beTexte=x=>"🔒 BE : "+(x.s.dir>0?"achat ":"vente ")+x.s.e+(x.tp1?" a atteint le TP1":" a fait +50 pips")+". Remonte le SL à "+x.s.e+".";
+function annoncerBE(liste){
+  let dits; try{ dits=JSON.parse(store.get("beDits"))||[] }catch(e){ dits=[] }
+  const neufs=liste.filter(x=>!dits.includes(x.s.time+":"+x.s.dir));
+  if(!neufs.length) return;
+  if(navigator.vibrate) navigator.vibrate([200,100,200,100,600]);
+  store.set("beDits",JSON.stringify(dits.concat(neufs.map(x=>x.s.time+":"+x.s.dir)).slice(-100)));
 }
 // affichage du moteur SK
 let vu=store.get("vuSignal")|0, aiLast=0, aiBusy=false;
@@ -749,6 +803,8 @@ function showEngine(c,m,forming){
       el("div",annonce?"⚠️ Annonce proche : n'entre pas.":actif?"✅ Encore proche de l'entrée":"⛔ Passé ("+(last.res==="en cours"?"prix parti ou signal ancien":last.res+" touché")+") : n'entre pas.","gap warn"));
     kids.push(card);
   }else kids.push(el("div","Aucun signal sur les bougies chargées.","gap"));
+  const be=suiviBE(c,m.signals); annoncerBE(be);
+  be.forEach(x=>kids.push(el("div",beTexte(x),"card warn")));
   const avec=bilan(m.filtres), sans=bilan(m.tous);
   if(sans.n) kids.push(el("strong","Test sur les bougies chargées, depuis le "+heure(c[0].time)+" (spread compté)"),
     el("div","Avec filtre : "+avec.texte,avec.total>0?"up":"down"), el("div","Sans filtre : "+sans.texte,sans.total>0?"up":"down"),
