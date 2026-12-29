@@ -749,13 +749,13 @@ async function testLong(){
   }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
   btn.disabled=false;
 }
-// BE (SL à remonter à l'entrée) : dès +50 pips sur l'or (5 $) ou au TP1, le premier atteint
+// BE (SL à remonter à l'entrée) : dès que le gain atteint 1R, c'est-à-dire la distance entrée - SL
 const BE_DIST=5;
 function suiviBE(c,signaux){
   const out=[];
   for(const s of signaux){
     if(Date.now()/1000-s.time>86400) continue;
-    const seuil=Math.min(BE_DIST,Math.abs(s.tp1-s.e)); let be=false, fini=false, tp1=false;
+    const seuil=Math.abs(s.e-s.sl); let be=false, fini=false, tp1=false;
     for(const b of c.slice(s.i+1)){
       const bas=s.dir>0?b.low:b.high, haut=s.dir>0?b.high:b.low;
       if(!be){
@@ -770,7 +770,7 @@ function suiviBE(c,signaux){
   }
   return out;
 }
-const beTexte=x=>"🔒 BE : "+(x.s.dir>0?"achat ":"vente ")+x.s.e+(x.tp1?" a atteint le TP1":" a fait +50 pips")+". Remonte le SL à "+x.s.e+".";
+const beTexte=x=>"🔒 BE : "+(x.s.dir>0?"achat ":"vente ")+x.s.e+(x.tp1?" a atteint le TP1":" a atteint +1R")+". Remonte le SL à "+x.s.e+".";
 function annoncerBE(liste){
   let dits; try{ dits=JSON.parse(store.get("beDits"))||[] }catch(e){ dits=[] }
   const neufs=liste.filter(x=>!dits.includes(x.s.time+":"+x.s.dir));
