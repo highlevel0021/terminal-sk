@@ -66,6 +66,8 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <label style="font-size:13px"><input type="checkbox" id="fcont" checked style="width:auto;margin-right:6px">Signaux de continuation BOS</label>
   <div><button id="testlong">Test long (5000 bougies)</button></div>
   <div id="longout"></div>
+  <div><button id="testm5">Test entrée M5 contre M15</button></div>
+  <div id="m5out"></div>
   <div id="engine"></div>
   <div id="trend"></div>
   <div id="regime"></div>
@@ -809,6 +811,108 @@ function annoncerBE(liste){
   if(navigator.vibrate) navigator.vibrate([200,100,200,100,600]);
   store.set("beDits",JSON.stringify(dits.concat(neufs.map(cle)).slice(-100)));
 }
+// suivi d'un signal jusqu'au TP3 ou au stop (affichage seul, ne change ni les signaux ni les tests)
+// après +1R, le stop passe à l'entrée ; stop et objectif dans la même bougie : le stop compte
+function progres(c,s){
+  const risque=Math.abs(s.e-s.sl); let stop=s.sl, be=false, tp=0;
+  for(let i=s.i+1;i<c.length;i++){
+    const bas=s.dir>0?c[i].low:c[i].high, haut=s.dir>0?c[i].high:c[i].low;
+    if((bas-stop)*s.dir<=0) return {tp,be,fini:true};
+    [s.tp1,s.tp2,s.tp3].forEach((v,k)=>{ if((haut-v)*s.dir>=0) tp=Math.max(tp,k+1) });
+    if(tp===3) return {tp,be,fini:true};
+    if(!be && (haut-s.e)*s.dir>=risque){ be=true; stop=s.e }
+  }
+  return {tp,be,fini:false};
+}
+function etatSignal(p){
+  const atteint=p.tp?"TP"+p.tp+" atteint":"";
+  if(!p.fini) return (atteint||(p.be?"+1R atteint":"En cours"))+" · en cours"+(p.be?", stop à l'entrée":"");
+  if(p.tp===3) return "TP3 atteint · terminé";
+  if(p.tp) return atteint+" puis sortie à "+(p.be?"l'entrée":"SL")+" · terminé";
+  return p.be?"Sortie à l'entrée (BE) · terminé":"SL touché · terminé";
+}
+// entrée M5 : après un setup M15 filtré par H1/H4, on attend (2 h max) une clôture M5 qui casse
+// le dernier sommet (achat) ou creux (vente) confirmé par 2 bougies de chaque côté
+const M5_ATTENTE=7200;
+function entreeM5(c5,s){
+  const debut=s.time+900, k=c5.findIndex(b=>b.time>=debut);
+  if(c5.length<30 || c5[0].time>debut-3600) return {etat:"ancien"};
+  if(k<0) return {etat:"attente"};
+  const haut=b=>s.dir>0?b.high:-b.low, clot=b=>s.dir*b.close;
+  for(let j=Math.max(k,20);j<c5.length;j++){
+    const b=c5[j];
+    if(b.time>=debut+M5_ATTENTE) return {etat:"expiré"};
+    if(((s.dir>0?b.low:b.high)-s.sl)*s.dir<=0) return {etat:"annulé"};
+    let niveau=null;
+    for(let p=j-2;p>=j-18;p--){
+      const w=c5.slice(p-2,p+3);
+      if(w.every(x=>haut(x)<=haut(c5[p]))){ niveau=haut(c5[p]); break }
+    }
+    if(niveau===null || clot(b)<=niveau || clot(c5[j-1])>niveau) continue;
+    let atr=0; for(let x=j-13;x<=j;x++) atr+=c5[x].high-c5[x].low; atr/=14;
+    const recent=c5.slice(j-11,j+1);
+    const ext=s.dir>0?Math.min(...recent.map(x=>x.low)):Math.max(...recent.map(x=>x.high));
+    const e=b.close, risk=Math.max((e-(ext-s.dir*0.2*atr))*s.dir,atr);
+    const at=r=>+(e+s.dir*r*risk).toFixed(2);
+    return {etat:"entrée",sig:{i:j,time:b.time,dir:s.dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why:s.why}};
+  }
+  return {etat:c5[c5.length-1].time+300>=debut+M5_ATTENTE?"expiré":"attente"};
+}
+let c5=[], m5Slot=0, vuM5=store.get("vuM5")|0;
+async function chargerM5(){
+  const slot=Math.floor((Date.now()/1000-15)/300);
+  if(slot===m5Slot) return;
+  try{ c5=(await bougies(1000,"5min")).filter(b=>b.time+300<=Date.now()/1000); m5Slot=slot }catch(e){}
+}
+function blocM5(filtres,price){
+  const out=[el("strong","Entrées M5 (tendance H1/H4 → setup M15 → déclencheur M5)")];
+  if(!c5.length) return out.concat(el("div","Bougies M5 non chargées.","gap warn"));
+  const liste=filtres.map(s=>({s,r:entreeM5(c5,s)})), dernier=liste[liste.length-1];
+  if(dernier && dernier.r.etat==="attente") out.push(el("div","⏳ Setup "+(dernier.s.dir>0?"ACHAT":"VENTE")+" en M15 ("+heure(dernier.s.time+900)+") : attends le déclencheur M5.","gap warn"));
+  const entrees=liste.filter(x=>x.r.etat==="entrée").map(x=>x.r.sig), last=entrees[entrees.length-1];
+  const suivis=entrees.map(x=>({x,p:progres(c5,x)})).filter(y=>!y.p.fini||y.x===last).reverse();
+  for(const {x,p} of suivis){
+    const age=(Date.now()/1000-x.time-300)/60;
+    const actif=x===last && !p.fini && !p.be && !p.tp && age<=10 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
+    const annonce=events.some(v=>Math.abs(v.t-Date.now())<30*60000);
+    const card=el("div",undefined,"card");
+    card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
+      el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
+      el("div","Entrée M5 · setup M15 : "+x.why+" · "+heure(x.time+300),"gap"),
+      el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
+      el("div",actif?(annonce?"⚠️ Annonce proche : n'entre pas.":"✅ Encore proche de l'entrée"):"Trop tard pour entrer.","gap warn"));
+    if(actif&&!annonce){ const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(x); card.append(pris) }
+    out.push(card);
+  }
+  if(!suivis.length) out.push(el("div","Aucune entrée M5 sur les setups récents.","gap"));
+  if(last && last.time>vuM5 && Date.now()/1000-last.time<900){
+    vuM5=last.time; store.set("vuM5",String(vuM5)); if(navigator.vibrate) navigator.vibrate([400,150,400]);
+  }
+  return out;
+}
+// compare l'entrée M15 et l'entrée M5 sur les mêmes setups (historique M5 : environ 2 à 3 semaines)
+async function testM5(){
+  const box=$("m5out"), btn=$("testm5"); btn.disabled=true;
+  box.replaceChildren(el("div","Test en cours…","gap"));
+  try{
+    const now=Date.now()/1000;
+    const c=(await bougies(5000)).filter(b=>b.time+900<=now), f=(await bougies(5000,"5min")).filter(b=>b.time+300<=now);
+    const t=tendances(c), setups=moteur(c).signals.filter(s=>(s.cont?$("fcont").checked:true) && t[s.i][0]===s.dir && t[s.i][1]!==-s.dir && s.time>f[0].time+7200);
+    const m5=setups.map(s=>entreeM5(f,s)).filter(r=>r.etat==="entrée").map(r=>r.sig);
+    const table=document.createElement("table");
+    const line=v=>{ const tr=table.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+    line(["Entrée","Trades","Réussite","R / trade","1re moitié","2e moitié"]);
+    const mi=(f[0].time+f[f.length-1].time)/2;
+    for(const [nom,cs,l] of [["M15 (actuel)",c,setups],["M5",f,m5]]){
+      const x=l.map(s=>({time:s.time,o:issue(cs,s,false)})).filter(y=>y.o);
+      const moy=a=>a.length?(a.reduce((u,y)=>u+y.o.r,0)/a.length).toFixed(2):"—";
+      line([nom,x.length,x.length?Math.round(100*x.filter(y=>y.o.r>0).length/x.length)+" %":"—",moy(x),moy(x.filter(y=>y.time<mi)),moy(x.filter(y=>y.time>=mi))]);
+    }
+    box.replaceChildren(el("strong","Du "+heure(f[0].time)+" au "+heure(f[f.length-1].time)),table,
+      el("small","Mêmes setups, TP1 à 1,5R, spread compté, glissement non compté. Moins de 30 trades : trop peu pour conclure."));
+  }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
+  btn.disabled=false;
+}
 // affichage du moteur SK
 let vu=store.get("vuSignal")|0, aiLast=0, aiBusy=false;
 const heure=t=>new Date(t*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -816,6 +920,8 @@ function showEngine(c,m,forming){
   const box=$("engine"), last=m.signals[m.signals.length-1], price=(forming||c[c.length-1]).close;
   const kids=[el("strong","Signaux SK (calculés à chaque bougie M15)")];
   kids.push(el("div","Structure : "+(m.trend>0?"haussière":m.trend<0?"baissière":"indéterminée"),m.trend>0?"up":m.trend<0?"down":"warn"));
+  kids.splice(1,0,...blocM5(m.filtres,price));
+  kids.push(el("strong","Signaux M15 (entrée à la clôture M15)"));
   if(forming){
     if(m.lows.some(l=>forming.low<l.v&&price>l.v)) kids.push(el("div","⏳ Sweep d'un creux en cours, à confirmer à la clôture","warn"));
     if(m.highs.some(h=>forming.high>h.v&&price<h.v)) kids.push(el("div","⏳ Sweep d'un sommet en cours, à confirmer à la clôture","warn"));
@@ -824,18 +930,26 @@ function showEngine(c,m,forming){
     if(l&&price<l.v) kids.push(el("div","⏳ Cassure baissière en cours, l'OB sera tracé à la clôture","warn"));
   }
   if(last){
-    const age=Math.round((Date.now()/1000-last.time-900)/60);
-    const actif=last.res==="en cours" && age<=30 && Math.abs(price-last.e)<=Math.abs(last.e-last.sl)*0.5;
     const annonce=events.some(x=>Math.abs(x.t-Date.now())<30*60000);
-    const card=el("div",undefined,"card");
-    card.append(el("div",(last.dir>0?"ACHAT ":"VENTE ")+last.e,"big "+(last.dir>0?"up":"down")),
-      el("div","SL "+last.sl+" · TP1 "+last.tp1+" · TP2 "+last.tp2+" · TP3 "+last.tp3),
-      el("div",last.why+" · "+heure(last.time+900),"gap"),
-      el("div",last.avec&&!last.contre?"🟢 Dans le sens de la tendance":"⚠️ Contre la tendance : plus risqué","gap "+(last.avec&&!last.contre?"up":"warn")),
-      el("div",annonce?"⚠️ Annonce proche : n'entre pas.":actif?"✅ Encore proche de l'entrée":"⛔ Passé ("+(last.res==="en cours"?"prix parti ou signal ancien":last.res+" touché")+") : n'entre pas.","gap warn"));
-    const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(last); if(actif&&!annonce) card.append(pris);
-    kids.push(card);
+    // tous les signaux encore ouverts restent affichés ; le dernier l'est aussi, même terminé
+    const suivis=m.signals.map(x=>({x,p:progres(c,x)})).filter(y=>!y.p.fini||y.x===last).reverse();
+    for(const {x,p} of suivis){
+      const age=Math.round((Date.now()/1000-x.time-900)/60);
+      const actif=x===last && !p.fini && !p.be && !p.tp && age<=30 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
+      const card=el("div",undefined,"card");
+      card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
+        el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
+        el("div",x.why+" · "+heure(x.time+900),"gap"),
+        el("div",x.avec&&!x.contre?"🟢 Dans le sens de la tendance":"⚠️ Contre la tendance : plus risqué","gap "+(x.avec&&!x.contre?"up":"warn")),
+        el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
+        el("div",actif?(annonce?"⚠️ Annonce proche : n'entre pas.":"✅ Encore proche de l'entrée"):"Trop tard pour entrer.","gap warn"));
+      if(actif&&!annonce){ const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(x); card.append(pris) }
+      kids.push(card);
+    }
   }else kids.push(el("div","Aucun signal sur les bougies chargées.","gap"));
+  const cache=m.tous[m.tous.length-1];
+  if($("ftend").checked && cache && !cache.avec && (!last||cache.time>last.time))
+    kids.push(el("div","Signal plus récent masqué par le filtre H1/H4 : "+(cache.dir>0?"ACHAT ":"VENTE ")+cache.e+" · "+heure(cache.time+900)+" (pour information, ne pas prendre en démo filtrée).","gap warn"));
   noterAuto(forming?c.slice(0,-1):c,m.signals);
   const be=suiviBE(c,m.signals); annoncerBE(be);
   be.forEach(x=>kids.push(el("div",beTexte(x),"card warn")));
@@ -847,7 +961,7 @@ function showEngine(c,m,forming){
   const d=el("details"), t=document.createElement("table");
   const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
   line(["Heure","Sens","Entrée","SL","TP1","Résultat"]);
-  m.signals.slice(-15).reverse().forEach(s=>line([heure(s.time+900),(s.dir>0?"ACHAT":"VENTE")+(s.avec&&!s.contre?"":" ⚠️"),s.e,s.sl,s.tp1,s.res]));
+  m.signals.slice(-15).reverse().forEach(s=>line([heure(s.time+900),(s.dir>0?"ACHAT":"VENTE")+(s.avec&&!s.contre?"":" ⚠️"),s.e,s.sl,s.tp1,etatSignal(progres(c,s))]));
   d.append(el("summary","Derniers signaux"),t); d.open=box.querySelector("details")?.open||false;
   kids.push(d);
   box.replaceChildren(...kids);
@@ -890,10 +1004,10 @@ function checkSignal(s){
   if(!dir || ![e,sl,t1].every(v=>v>0) || (e-sl)*dir<=0 || (t1-e)*dir<=0) return null;
   return {dir,e,sl,tps:[s.tp1,s.tp2,s.tp3].map(Number).filter(v=>v>0&&(v-e)*dir>0),r:Math.abs(t1-e)/Math.abs(e-sl),why:String(s.condition||"")};
 }
-async function bougies(n){
+async function bougies(n,pas="15min"){
   const key=$("tdk").value.trim();
   if(!key) throw new Error("ajoute ta clé Twelve Data");
-  const r=await net("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval=15min&outputsize="+n+"&timezone=UTC&apikey="+encodeURIComponent(key),{cache:"no-store"},n>1000?60:20);
+  const r=await net("https://api.twelvedata.com/time_series?symbol=XAU/USD&interval="+pas+"&outputsize="+n+"&timezone=UTC&apikey="+encodeURIComponent(key),{cache:"no-store"},n>1000?60:20);
   const j=await r.json();
   if(!j.values) throw new Error("Twelve Data : "+(j.message||r.status));
   return j.values.map(v=>({time:Date.parse(v.datetime.replace(" ","T")+"Z")/1000,open:+v.open,high:+v.high,low:+v.low,close:+v.close})).reverse().filter(b=>marketOpen(b.time));
@@ -904,6 +1018,7 @@ async function iaLoad(){
   const now=Date.now()/1000, forming=c[c.length-1].time+900>now?c[c.length-1]:null;
   const clos=forming?c.slice(0,-1):c, m=moteur(clos), lv=levels(c);
   filtrer(m,clos);
+  await chargerM5();
   const pick=d=>m.zones.filter(z=>z.dir===d).sort((a,b)=>Math.abs((a.lo+a.hi)/2-lv.price)-Math.abs((b.lo+b.hi)/2-lv.price)).slice(0,6);
   lv.buy=pick(1); lv.sell=pick(-1); lv.m=m;
   iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans(); showJournal();
@@ -1057,6 +1172,7 @@ async function iaGo(){
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
 $("iago").onclick=iaGo;
 $("testlong").onclick=testLong;
+$("testm5").onclick=testM5;
 $("fswing").checked=store.get("swing")!=="0";
 $("fswing").onchange=()=>{ store.set("swing",$("fswing").checked?"1":"0"); if(iaData) iaDraw(iaData.c,iaData.lv) };
 $("fcont").checked=store.get("fcont")!=="0";
