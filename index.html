@@ -62,7 +62,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   </details>
   <div><input id="evt" placeholder="Annonce à venir (ex. NFP 14h30, consensus 150k)"><button id="iago">Analyser XAU/USD M15</button></div>
   <small id="iast"></small>
-  <label style="font-size:13px"><input type="checkbox" id="ftend" style="width:auto;margin-right:6px">Masquer les signaux contre la tendance H1/H4</label>
+  <label style="font-size:13px"><input type="checkbox" id="ftend" checked style="width:auto;margin-right:6px">Masquer les signaux contre la tendance H1/H4</label>
   <label style="font-size:13px"><input type="checkbox" id="fcont" checked style="width:auto;margin-right:6px">Signaux de continuation BOS</label>
   <div><button id="testlong">Test long (5000 bougies)</button></div>
   <div id="longout"></div>
@@ -620,15 +620,18 @@ function moteur(c){
     if(w.every(x=>x.low>=c[p].low)) { lows.push({v:c[p].low,i:p}); poolL.push({v:c[p].low,i:p}) }
     highs=highs.filter(h=>i-h.i<200); lows=lows.filter(l=>i-l.i<200);
     // sweep : la mèche prend la liquidité, la clôture revient derrière le niveau
-    for(const [list,dir,key] of [[poolL,1,"low"],[poolH,-1,"high"]]){
+    for(const [list,dir,key] of [[lows,1,"low"],[highs,-1,"high"]]){
       const pris=list.filter(l=>(l.v-b[key])*dir>0 && (b.close-l.v)*dir>0);
       if(pris.length){
         lastSweep[dir]={i,ext:b[key],used:false};
-        events.push({type:"sweep",dir,i,time:b.time});
         pris.forEach(l=>list.splice(list.indexOf(l),1));
       }
-      // niveaux cassés en clôture ou trop anciens : retirés
-      for(let k=list.length-1;k>=0;k--) if((list[k].v-b.close)*dir>0 || i-list[k].i>=500) list.splice(k,1);
+    }
+    // points « Sweep » du graphique : les anciens niveaux restent en mémoire
+    for(const [list,dir,key] of [[poolL,1,"low"],[poolH,-1,"high"]]){
+      if(list.some(l=>(l.v-b[key])*dir>0 && (b.close-l.v)*dir>0)) events.push({type:"sweep",dir,i,time:b.time});
+      // niveaux pris, cassés ou trop anciens : retirés
+      for(let k=list.length-1;k>=0;k--) if((list[k].v-b[key])*dir>0 || i-list[k].i>=500) list.splice(k,1);
     }
     // zones : un OB traversé en clôture devient un breaker ; un breaker traversé disparaît
     for(const z of zones){
@@ -664,11 +667,6 @@ function moteur(c){
       list.length=0;
     }
     // signal de retest : retour sur un OB ou un breaker, rejet, dans le sens de la tendance
-    for(const z of zones){
-      if(z.dead || z.usedC || z.born>=i || z.dir===trend || !trend || z.stars<3) continue;
-      if(!(z.dir>0?b.low<=z.hi:b.high>=z.lo)) continue;
-      if((b.close-b.open)*z.dir>0 && (z.dir>0?b.close>z.hi:b.close<z.lo)){ z.usedC=true; signal(z.dir,i,z.dir>0?Math.min(z.lo,b.low):Math.max(z.hi,b.high),atr,"Retest "+(z.breaker?"breaker":"OB")+" contre la structure",false,true) }
-    }
     for(const z of zones){
       if(z.dead || z.used || z.born>=i || z.dir!==trend) continue;
       if(!(z.dir>0?b.low<=z.hi:b.high>=z.lo)) continue;
@@ -758,7 +756,7 @@ async function testLong(){
     line(["Réglage","Trades","Réussite","R / trade","1re moitié","2e moitié"]);
     const moy=l=>{ const x=bilan(l); return x.n?(x.total/x.n).toFixed(2):"—" };
     const garde=s=>t[s.i][0]===s.dir && t[s.i][1]!==-s.dir;
-    for(const [nom,l] of [["Sweep et retest",tous.filter(s=>!s.cont&&!s.contre)],["Continuation BOS",tous.filter(s=>s.cont)],["Contre structure",tous.filter(s=>s.contre)]])
+    for(const [nom,l] of [["Sweep et retest",tous.filter(s=>!s.cont&&!s.contre)],["Continuation BOS",tous.filter(s=>s.cont)]])
       for(const [f,x] of [["",l],[" + filtre",l.filter(garde)]]){
         const b=bilan(x);
         line([nom+f,b.n,b.n?Math.round(100*b.tp/b.n)+" %":"—",moy(x),moy(x.filter(s=>s.i<mi)),moy(x.filter(s=>s.i>=mi))]);
@@ -1038,7 +1036,7 @@ $("iago").onclick=iaGo;
 $("testlong").onclick=testLong;
 $("fcont").checked=store.get("fcont")!=="0";
 $("fcont").onchange=()=>{ store.set("fcont",$("fcont").checked?"1":"0"); if(iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
-$("ftend").checked=store.get("masque")==="1";
+$("ftend").checked=store.get("masque")!=="0";
 $("ftend").onchange=()=>{ store.set("masque",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 showJournal();
 // JOURNAL AUTOMATIQUE : chaque signal nouveau est noté, puis son résultat (TP1, SL, ou BE après +1R)
