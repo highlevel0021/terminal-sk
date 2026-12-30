@@ -62,7 +62,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   </details>
   <div><input id="evt" placeholder="Annonce à venir (ex. NFP 14h30, consensus 150k)"><button id="iago">Analyser XAU/USD M15</button></div>
   <small id="iast"></small>
-  <label style="font-size:13px"><input type="checkbox" id="ftend" checked style="width:auto;margin-right:6px">Filtre tendance H1/H4</label>
+  <label style="font-size:13px"><input type="checkbox" id="ftend" style="width:auto;margin-right:6px">Masquer les signaux contre la tendance H1/H4</label>
   <label style="font-size:13px"><input type="checkbox" id="fcont" checked style="width:auto;margin-right:6px">Signaux de continuation BOS</label>
   <div><button id="testlong">Test long (5000 bougies)</button></div>
   <div id="longout"></div>
@@ -610,30 +610,32 @@ function iaDraw(c,lv){
 const SPREAD=0.3; // coût estimé par trade, en dollars
 function moteur(c){
   const zones=[], events=[], signals=[];
-  let highs=[], lows=[], trend=0, lastSweep={1:null,"-1":null};
+  let highs=[], lows=[], poolH=[], poolL=[], trend=0, lastSweep={1:null,"-1":null};
   for(let i=14;i<c.length;i++){
     const b=c[i];
     let atr=0; for(let j=i-13;j<=i;j++) atr+=c[j].high-c[j].low; atr/=14;
     // sommet ou creux confirmé par 3 bougies de chaque côté
     const p=i-3, w=c.slice(p-3,i+1);
-    if(w.every(x=>x.high<=c[p].high)) highs.push({v:c[p].high,i:p});
-    if(w.every(x=>x.low>=c[p].low)) lows.push({v:c[p].low,i:p});
+    if(w.every(x=>x.high<=c[p].high)) { highs.push({v:c[p].high,i:p}); poolH.push({v:c[p].high,i:p}) }
+    if(w.every(x=>x.low>=c[p].low)) { lows.push({v:c[p].low,i:p}); poolL.push({v:c[p].low,i:p}) }
     highs=highs.filter(h=>i-h.i<200); lows=lows.filter(l=>i-l.i<200);
     // sweep : la mèche prend la liquidité, la clôture revient derrière le niveau
-    for(const [list,dir,key] of [[lows,1,"low"],[highs,-1,"high"]]){
+    for(const [list,dir,key] of [[poolL,1,"low"],[poolH,-1,"high"]]){
       const pris=list.filter(l=>(l.v-b[key])*dir>0 && (b.close-l.v)*dir>0);
       if(pris.length){
         lastSweep[dir]={i,ext:b[key],used:false};
         events.push({type:"sweep",dir,i,time:b.time});
         pris.forEach(l=>list.splice(list.indexOf(l),1));
       }
+      // niveaux cassés en clôture ou trop anciens : retirés
+      for(let k=list.length-1;k>=0;k--) if((list[k].v-b.close)*dir>0 || i-list[k].i>=500) list.splice(k,1);
     }
     // zones : un OB traversé en clôture devient un breaker ; un breaker traversé disparaît
     for(const z of zones){
       if(z.dead || z.born>=i) continue;
       if(z.dir>0?b.close<z.lo:b.close>z.hi){
         if(z.breaker){ z.dead=true; continue }
-        z.breaker=true; z.dir=-z.dir; z.born=i; z.tested=false; z.used=false;
+        z.breaker=true; z.dir=-z.dir; z.born=i; z.tested=false; z.used=false; z.usedC=false;
         events.push({type:"breaker",dir:z.dir,i,time:b.time});
       }
     }
@@ -663,6 +665,11 @@ function moteur(c){
     }
     // signal de retest : retour sur un OB ou un breaker, rejet, dans le sens de la tendance
     for(const z of zones){
+      if(z.dead || z.usedC || z.born>=i || z.dir===trend || !trend || z.stars<3) continue;
+      if(!(z.dir>0?b.low<=z.hi:b.high>=z.lo)) continue;
+      if((b.close-b.open)*z.dir>0 && (z.dir>0?b.close>z.hi:b.close<z.lo)){ z.usedC=true; signal(z.dir,i,z.dir>0?Math.min(z.lo,b.low):Math.max(z.hi,b.high),atr,"Retest "+(z.breaker?"breaker":"OB")+" contre la structure",false,true) }
+    }
+    for(const z of zones){
       if(z.dead || z.used || z.born>=i || z.dir!==trend) continue;
       if(!(z.dir>0?b.low<=z.hi:b.high>=z.lo)) continue;
       z.tested=true;
@@ -670,12 +677,12 @@ function moteur(c){
       if(rejet){ z.used=true; if(z.stars>=3) signal(z.dir,i,z.dir>0?Math.min(z.lo,b.low):Math.max(z.hi,b.high),atr,"Retest "+(z.breaker?"breaker":"OB "+"★".repeat(z.stars))) }
     }
   }
-  function signal(dir,i,ext,atr,why,cont){
+  function signal(dir,i,ext,atr,why,cont,contre){
     const e=c[i].close, sl=ext-dir*0.2*atr, risk=Math.max((e-sl)*dir,0.6*atr);
     if(risk>4*atr) return;
-    if(signals.some(s=>s.dir===dir && !s.cont===!cont && i-s.i<4)) return;
+    if(signals.some(s=>s.dir===dir && !s.cont===!cont && !s.contre===!contre && i-s.i<4)) return;
     const at=r=>+(e+dir*r*risk).toFixed(2);
-    signals.push({i,time:c[i].time,dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why,cont:!!cont});
+    signals.push({i,time:c[i].time,dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why,cont:!!cont,contre:!!contre});
   }
   // résultat de chaque signal : SL ou TP1, le SL d'abord si les deux sont dans la même bougie
   for(const s of signals){
@@ -710,7 +717,8 @@ function filtrer(m,c){
   const t=tendances(c);
   m.brut=m.signals;
   m.tous=m.signals=$("fcont").checked?m.brut:m.brut.filter(s=>!s.cont);
-  m.filtres=m.tous.filter(s=>t[s.i][0]===s.dir && t[s.i][1]!==-s.dir);
+  m.tous.forEach(s=>s.avec=t[s.i][0]===s.dir && t[s.i][1]!==-s.dir);
+  m.filtres=m.tous.filter(s=>s.avec);
   if($("ftend").checked) m.signals=m.filtres;
 }
 // issue d'un signal ; be : SL remonté à l'entrée à la bougie qui suit un gain de 1R
@@ -750,13 +758,13 @@ async function testLong(){
     line(["Réglage","Trades","Réussite","R / trade","1re moitié","2e moitié"]);
     const moy=l=>{ const x=bilan(l); return x.n?(x.total/x.n).toFixed(2):"—" };
     const garde=s=>t[s.i][0]===s.dir && t[s.i][1]!==-s.dir;
-    for(const [nom,l] of [["Sweep et retest",tous.filter(s=>!s.cont)],["Continuation BOS",tous.filter(s=>s.cont)]])
+    for(const [nom,l] of [["Sweep et retest",tous.filter(s=>!s.cont&&!s.contre)],["Continuation BOS",tous.filter(s=>s.cont)],["Contre structure",tous.filter(s=>s.contre)]])
       for(const [f,x] of [["",l],[" + filtre",l.filter(garde)]]){
         const b=bilan(x);
         line([nom+f,b.n,b.n?Math.round(100*b.tp/b.n)+" %":"—",moy(x),moy(x.filter(s=>s.i<mi)),moy(x.filter(s=>s.i>=mi))]);
       }
     box.replaceChildren(el("strong","Test du "+heure(c[0].time)+" au "+heure(c[c.length-1].time)),table,
-      el("strong","Réduire les pertes (tous les signaux avec filtre)"), tableauPertes(c,tous.filter(garde),mi),
+      el("strong","Réduire les pertes (tous les signaux avec filtre)"), tableauPertes(c,tous.filter(s=>garde(s)&&!s.contre),mi),
       el("small","Garde un réglage seulement s'il reste positif sur les deux moitiés, avec au moins 30 trades. Spread compté, glissement non compté. Le passé ne garantit rien."));
   }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
   btn.disabled=false;
@@ -812,6 +820,7 @@ function showEngine(c,m,forming){
     card.append(el("div",(last.dir>0?"ACHAT ":"VENTE ")+last.e,"big "+(last.dir>0?"up":"down")),
       el("div","SL "+last.sl+" · TP1 "+last.tp1+" · TP2 "+last.tp2+" · TP3 "+last.tp3),
       el("div",last.why+" · "+heure(last.time+900),"gap"),
+      el("div",last.avec&&!last.contre?"🟢 Dans le sens de la tendance":"⚠️ Contre la tendance : plus risqué","gap "+(last.avec&&!last.contre?"up":"warn")),
       el("div",annonce?"⚠️ Annonce proche : n'entre pas.":actif?"✅ Encore proche de l'entrée":"⛔ Passé ("+(last.res==="en cours"?"prix parti ou signal ancien":last.res+" touché")+") : n'entre pas.","gap warn"));
     const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(last); if(actif&&!annonce) card.append(pris);
     kids.push(card);
@@ -827,7 +836,7 @@ function showEngine(c,m,forming){
   const d=el("details"), t=document.createElement("table");
   const line=v=>{ const tr=t.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
   line(["Heure","Sens","Entrée","SL","TP1","Résultat"]);
-  m.signals.slice(-15).reverse().forEach(s=>line([heure(s.time+900),s.dir>0?"ACHAT":"VENTE",s.e,s.sl,s.tp1,s.res]));
+  m.signals.slice(-15).reverse().forEach(s=>line([heure(s.time+900),(s.dir>0?"ACHAT":"VENTE")+(s.avec&&!s.contre?"":" ⚠️"),s.e,s.sl,s.tp1,s.res]));
   d.append(el("summary","Derniers signaux"),t); d.open=box.querySelector("details")?.open||false;
   kids.push(d);
   box.replaceChildren(...kids);
@@ -874,7 +883,7 @@ async function iaLoad(){
   const now=Date.now()/1000, forming=c[c.length-1].time+900>now?c[c.length-1]:null;
   const clos=forming?c.slice(0,-1):c, m=moteur(clos), lv=levels(c);
   filtrer(m,clos);
-  const pick=d=>m.zones.filter(z=>z.dir===d).sort((a,b)=>Math.abs((a.lo+a.hi)/2-lv.price)-Math.abs((b.lo+b.hi)/2-lv.price)).slice(0,3);
+  const pick=d=>m.zones.filter(z=>z.dir===d).sort((a,b)=>Math.abs((a.lo+a.hi)/2-lv.price)-Math.abs((b.lo+b.hi)/2-lv.price)).slice(0,6);
   lv.buy=pick(1); lv.sell=pick(-1); lv.m=m;
   iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans(); showJournal();
   showEngine(c,m,forming); if(marketOpen(now)) setTimeout(()=>newSignal(m),0);
@@ -1029,8 +1038,8 @@ $("iago").onclick=iaGo;
 $("testlong").onclick=testLong;
 $("fcont").checked=store.get("fcont")!=="0";
 $("fcont").onchange=()=>{ store.set("fcont",$("fcont").checked?"1":"0"); if(iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
-$("ftend").checked=store.get("ftend")!=="0";
-$("ftend").onchange=()=>{ store.set("ftend",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
+$("ftend").checked=store.get("masque")==="1";
+$("ftend").onchange=()=>{ store.set("masque",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 showJournal();
 // JOURNAL AUTOMATIQUE : chaque signal nouveau est noté, puis son résultat (TP1, SL, ou BE après +1R)
 function noterAuto(c,signaux){
@@ -1038,7 +1047,7 @@ function noterAuto(c,signaux){
   // seuls les signaux à partir de la mise en service comptent : le passé reste dans le test
   let debut=+store.get("autoDebut"); if(!debut){ debut=Math.floor(Date.now()/1000)-900; store.set("autoDebut",String(debut)) }
   for(const s of signaux)
-    if(s.time+900>=debut && !l.some(x=>x.time===s.time&&x.dir===s.dir&&!x.cont===!s.cont)) l.push({time:s.time,dir:s.dir,e:s.e,sl:s.sl,tp1:s.tp1,cont:s.cont,r:null});
+    if(s.time+900>=debut && !l.some(x=>x.time===s.time&&x.dir===s.dir&&!x.cont===!s.cont&&!x.contre===!s.contre)) l.push({time:s.time,dir:s.dir,e:s.e,sl:s.sl,tp1:s.tp1,cont:s.cont,contre:s.contre,hors:!s.avec||s.contre,r:null});
   for(const x of l){
     if(x.r!==null) continue;
     const i=c.findIndex(b=>b.time===x.time); if(i<0) continue;
@@ -1050,7 +1059,7 @@ function noterAuto(c,signaux){
   const table=document.createElement("table");
   const line=v=>{ const tr=table.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
   line(["Heure","Sens","Entrée","Résultat"]);
-  l.slice(-20).reverse().forEach(x=>line([heure(x.time+900),x.dir>0?"ACHAT":"VENTE",x.e,nom(x)]));
+  l.slice(-20).reverse().forEach(x=>line([heure(x.time+900),(x.dir>0?"ACHAT":"VENTE")+(x.hors?" ⚠️":""),x.e,nom(x)]));
   $("alist").replaceChildren(el("strong","Signaux notés tout seuls depuis le "+heure(debut+900)),
     el("div",fin.length?fin.length+" terminés · "+n("TP1")+" TP1 · "+n("SL")+" SL · "+n("BE")+" BE · total "+total.toFixed(2)+" R":"Aucun signal terminé pour l'instant.",total<0?"down":total>0?"up":""),
     table, el("small","Calculé au prix du signal, avec le BE à 1R. Ce ne sont pas tes ordres réels."));
