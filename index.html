@@ -1111,7 +1111,7 @@ async function iaTick(){
   const open=marketStatus(), reopened=open&&!wasOpen; wasOpen=open;
   if(tab!=="ia" || !open || !$("tdk").value.trim() || $("iago").disabled) return;
   const now=Date.now()/1000, nouvelle=Math.floor(now/900)!==Math.floor(lastLoad/900000) && now%900>=15;
-  if(!reopened && !nouvelle && Date.now()-lastLoad<150000) return;
+  if(!reopened && !nouvelle && Date.now()-lastLoad<(document.hidden?150000:55000)) return;
   lastLoad=Date.now();
   try{ $("iast").textContent=await iaLoad(); if(reopened) $("iaout").replaceChildren(el("div","Le marché a rouvert : touche Analyser.","gap warn")) }
   catch(e){ $("iast").textContent="Actualisation impossible : "+e.message }
