@@ -82,6 +82,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
     <div><small id="mmsg"></small></div>
     <div id="mlist"></div>
   </details>
+  <label style="font-size:13px"><input type="checkbox" id="fswing" checked style="width:auto;margin-right:6px">Swing high / swing low (SwH, SwL)</label>
   <div id="iac"></div>
   <div id="iaout"></div>
   <div id="iazones"></div>
@@ -595,7 +596,7 @@ function iaDraw(c,lv){
   }
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
-  iaSeries.setMarkers(lv.marks.slice(-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m)).sort((a,b)=>a.time-b.time));
+  iaSeries.setMarkers(lv.marks.slice(-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m),$("fswing").checked?swingMarkers(c.filter(b=>b.time+900<=Date.now()/1000)):[]).sort((a,b)=>a.time-b.time));
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
@@ -839,6 +840,16 @@ function showEngine(c,m,forming){
   kids.push(d);
   box.replaceChildren(...kids);
 }
+// swing high / swing low : mêmes sommets et creux que le moteur (3 bougies de chaque côté), affichage seul
+function swingMarkers(c){
+  const hauts=[], bas=[];
+  for(let p=3;p<c.length-3;p++){
+    const w=c.slice(p-3,p+4);
+    if(w.every(x=>x.high<=c[p].high)) hauts.push({time:c[p].time+3600,position:"aboveBar",shape:"circle",color:"#ffffff",size:0.5,text:"SwH"});
+    if(w.every(x=>x.low>=c[p].low)) bas.push({time:c[p].time+3600,position:"belowBar",shape:"circle",color:"#ffffff",size:0.5,text:"SwL"});
+  }
+  return hauts.slice(-10).concat(bas.slice(-10));
+}
 function engineMarkers(m){
   const out=[];
   m.events.filter(e=>e.type==="sweep").slice(-6).forEach(e=>out.push({time:e.time+3600,position:e.dir>0?"belowBar":"aboveBar",shape:"circle",color:"#ff4fd8",text:"Sweep"}));
@@ -1034,6 +1045,8 @@ async function iaGo(){
 ["tdk","gk","gm"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>store.set(i,$(i).value.trim()) });
 $("iago").onclick=iaGo;
 $("testlong").onclick=testLong;
+$("fswing").checked=store.get("swing")!=="0";
+$("fswing").onchange=()=>{ store.set("swing",$("fswing").checked?"1":"0"); if(iaData) iaDraw(iaData.c,iaData.lv) };
 $("fcont").checked=store.get("fcont")!=="0";
 $("fcont").onchange=()=>{ store.set("fcont",$("fcont").checked?"1":"0"); if(iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 $("ftend").checked=store.get("masque")!=="0";
