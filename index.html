@@ -434,7 +434,7 @@ const smcRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,me
   smc.niveaux.forEach(n=>{
     const x=X(n.from), y=Y(n.price); if(x===null||y===null) return;
     trait(Math.max(0,x),mediaSize.width,y,n.color,n.dash?[5,4]:[]);
-    ctx.textAlign="right"; ctx.textBaseline=n.dir>0?"bottom":"top"; ctx.fillText(n.label,mediaSize.width-4,n.dir>0?y-2:y+2);
+    ctx.textAlign="right"; ctx.textBaseline=n.dir>0?"bottom":"top"; ctx.fillText(n.label,mediaSize.width-(n.fort?150:90),n.dir>0?y-2:y+2);
   });
 }) }};
 const smcPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>smcRenderer}]};
@@ -468,10 +468,10 @@ function calculSmc(c,m,egaux){
     const avant=ch.length>1?ch[ch.length-2].i:0;
     const extreme=(liste,d)=>liste.reduce((a,b)=>(d>0?b.high>a.high:b.low<a.low)?b:a);
     const fort=extreme(c.slice(avant,k.i+1),-k.dir), faible=extreme(c.slice(k.i),k.dir);
-    niveaux.push({from:fort.time,price:k.dir>0?fort.low:fort.high,dir:-k.dir,label:k.dir>0?"Strong Low":"Strong High",color:k.dir>0?vert:rouge});
-    niveaux.push({from:faible.time,price:k.dir>0?faible.high:faible.low,dir:k.dir,label:k.dir>0?"Weak High":"Weak Low",color:k.dir>0?rouge:vert});
+    niveaux.push({from:fort.time,price:k.dir>0?fort.low:fort.high,dir:-k.dir,fort:true,label:k.dir>0?"Strong Low":"Strong High",color:k.dir>0?vert:rouge});
+    niveaux.push({from:faible.time,price:k.dir>0?faible.high:faible.low,dir:k.dir,fort:true,label:k.dir>0?"Weak High":"Weak Low",color:k.dir>0?rouge:vert});
   }
-  return {traits,niveaux,naissants};
+  return {traits,niveaux:niveaux.filter(n=>n.label!=="$$$"||!niveaux.some(f=>f.fort&&Math.abs(f.price-n.price)<0.01)),naissants};
 }
 const FMT={};
 function localParts(t,tz){
@@ -652,7 +652,7 @@ function iaDraw(c,lv){
   }
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
-  iaSeries.setMarkers(lv.marks.slice(-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m).filter(x=>!($("fsmc").checked && (x.text==="BOS"||x.text==="CHoCH"))),$("fswing").checked?swingMarkers(c.filter(b=>b.time+900<=Date.now()/1000)):[]).sort((a,b)=>a.time-b.time));
+  iaSeries.setMarkers(lv.marks.slice($("fsmc").checked?-4:-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m).filter(x=>!($("fsmc").checked && (x.text==="BOS"||x.text==="CHoCH"))).map(x=>$("fsmc").checked&&x.text==="Sweep"?Object.assign({},x,{text:"",size:0.6}):x),$("fswing").checked?swingMarkers(c.filter(b=>b.time+900<=Date.now()/1000)):[]).sort((a,b)=>a.time-b.time));
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
