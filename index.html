@@ -670,7 +670,7 @@ function iaDraw(c,lv){
 // Chaque décision n'utilise que les bougies déjà fermées à ce moment : rien n'est redessiné après coup.
 const SPREAD=0.3; // coût estimé par trade, en dollars
 function moteur(c){
-  const zones=[], events=[], signals=[], essais=[];
+  const zones=[], events=[], signals=[], essais=[], rejets=[];
   let highs=[], lows=[], poolH=[], poolL=[], trend=0, lastSweep={1:null,"-1":null};
   for(let i=14;i<c.length;i++){
     const b=c[i];
@@ -723,6 +723,7 @@ function moteur(c){
       // signal de retournement : sweep puis cassure dans l'autre sens
       const s=lastSweep[dir];
       if(choch && s && !s.used && i-s.i<=8){ s.used=true; signal(dir,i,s.ext,atr,"Sweep puis CHoCH") }
+      else if(choch) rejets.push({i,dir,time:b.time,why:"CHoCH sans sweep dans les 8 bougies avant"});
       const ampl=b.high-b.low;
       // essai (test long seulement) : retournement sans sweep préalable
       if(choch && !signals.some(x=>x.i===i&&x.dir===dir)){
@@ -730,6 +731,7 @@ function moteur(c){
         if(risk<=4*atr) essais.push({i,time:b.time,dir,e,sl:e-dir*risk,tp1:e+dir*1.5*risk,forte:ampl>=1.2*atr&&(dir>0?b.high-b.close:b.close-b.low)<=0.3*ampl});
       }
       if(!choch && ampl>=1.2*atr && (b.close-b.open)*dir>0 && (dir>0?b.high-b.close:b.close-b.low)<=0.3*ampl) signal(dir,i,dir>0?b.low:b.high,atr,"Continuation BOS",true);
+      else if(!choch) rejets.push({i,dir,time:b.time,why:"BOS sans grande bougie clôturant près de son extrême"});
       list.length=0;
     }
     // signal de retest : retour sur un OB ou un breaker, rejet, dans le sens de la tendance
@@ -743,7 +745,7 @@ function moteur(c){
   }
   function signal(dir,i,ext,atr,why,cont,contre){
     const e=c[i].close, sl=ext-dir*0.2*atr, risk=Math.max((e-sl)*dir,0.6*atr);
-    if(risk>4*atr) return;
+    if(risk>4*atr){ rejets.push({i,dir,time:c[i].time,why:why+" : stop trop loin ("+risk.toFixed(1)+" $, maximum "+(4*atr).toFixed(1)+" $)"}); return }
     if(signals.some(s=>s.dir===dir && !s.cont===!cont && !s.contre===!contre && i-s.i<4)) return;
     const at=r=>+(e+dir*r*risk).toFixed(2);
     signals.push({i,time:c[i].time,dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why,cont:!!cont,contre:!!contre});
@@ -756,7 +758,7 @@ function moteur(c){
       if(s.dir>0?b.high>=s.tp1:b.low<=s.tp1){ s.res="TP1"; break }
     }
   }
-  return {zones:zones.filter(z=>!z.dead),events,essais,signals,trend,highs,lows};
+  return {zones:zones.filter(z=>!z.dead),events,essais,signals,trend,highs,lows,rejets};
 }
 // tendances H1 (EMA 50) et H4 (EMA 20) telles qu'on les connaissait à la clôture de chaque bougie
 function tendances(c){
@@ -999,6 +1001,23 @@ function tableauLiq(c,liste,mi){
   }
   return table;
 }
+// « Pourquoi aucun signal ? » : état du filtre et sort des dernières cassures
+function pourquoi(c,m){
+  const t=tendances(c)[c.length-1], mot=v=>v>0?"haussier":v<0?"baissier":"neutre", box=el("div",undefined,"card");
+  box.append(el("strong","Pourquoi aucun signal ?"));
+  if($("ftend").checked){
+    const ok=d=>t[0]===d && t[1]!==-d;
+    box.append(el("div","H1 "+mot(t[0])+" · H4 "+mot(t[1])+" → achats "+(ok(1)?"autorisés":"bloqués")+", ventes "+(ok(-1)?"autorisées":"bloquées"),"gap "+(ok(1)||ok(-1)?"up":"warn")));
+  }
+  m.events.filter(e=>e.type==="BOS"||e.type==="CHoCH").slice(-5).reverse().forEach(e=>{
+    const sig=m.brut.find(x=>x.i===e.i&&x.dir===e.dir), non=m.rejets.filter(x=>x.i===e.i&&x.dir===e.dir).pop();
+    const raison=sig?(m.signals.includes(sig)?"signal affiché":m.tous.includes(sig)?"signal masqué par le filtre H1/H4":"continuation BOS décochée")
+      :non?non.why:"pas de nouveau signal (un signal du même type existe moins d'1 h avant)";
+    box.append(el("div",heure(e.time+900)+" · "+e.type+(e.dir>0?" haussier":" baissier")+" : "+raison,"gap"));
+  });
+  box.append(el("small","Un retest d'OB peut aussi donner un signal : il faut un rejet de la zone, au moins 3 étoiles et le sens de la structure."));
+  return box;
+}
 // affichage du moteur SK
 let vu=store.get("vuSignal")|0, aiLast=0, aiBusy=false;
 const heure=t=>new Date(t*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -1037,6 +1056,7 @@ function showEngine(c,m,forming){
   const cache=m.tous[m.tous.length-1];
   if($("ftend").checked && cache && !cache.avec && (!last||cache.time>last.time))
     kids.push(el("div","Signal plus récent masqué par le filtre H1/H4 : "+(cache.dir>0?"ACHAT ":"VENTE ")+cache.e+" · "+heure(cache.time+900)+" (pour information, ne pas prendre en démo filtrée).","gap warn"));
+  kids.push(pourquoi(forming?c.slice(0,-1):c,m));
   noterAuto(forming?c.slice(0,-1):c,m.signals);
   const be=suiviBE(c,m.signals); annoncerBE(be);
   be.forEach(x=>kids.push(el("div",beTexte(x),"card warn")));
