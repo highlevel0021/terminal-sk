@@ -724,16 +724,17 @@ function filtrer(m,c){
   m.brut=m.signals;
   m.tous=m.signals=$("fcont").checked?m.brut:m.brut.filter(s=>!s.cont);
   m.tous.forEach(s=>s.avec=t[s.i][0]===s.dir && t[s.i][1]!==-s.dir);
+  m.tous.forEach(s=>s.liq=cibleLiq(c,s));
   m.filtres=m.tous.filter(s=>s.avec);
   if($("ftend").checked) m.signals=m.filtres;
 }
 // issue d'un signal ; be : SL remonté à l'entrée à la bougie qui suit un gain de 1R
-function issue(c,s,be){
+function issue(c,s,be,gain=1.5){
   const risque=Math.abs(s.e-s.sl), cout=SPREAD/risque; let stop=s.sl, protege=false;
   for(let i=s.i+1;i<c.length;i++){
     const bas=s.dir>0?c[i].low:c[i].high, haut=s.dir>0?c[i].high:c[i].low;
     if((bas-stop)*s.dir<=0) return {r:(protege?0:-1)-cout,perte:!protege};
-    if((haut-s.tp1)*s.dir>=0) return {r:1.5-cout,perte:false};
+    if((haut-s.tp1)*s.dir>=0) return {r:gain-cout,perte:false};
     if(be && !protege && (haut-s.e)*s.dir>=(be==="p50"?Math.min(BE_DIST,Math.abs(s.tp1-s.e)):risque)){ protege=true; stop=s.e }
   }
   return null;
@@ -775,6 +776,7 @@ async function testLong(){
         line([nom+f,b.n,b.n?Math.round(100*b.tp/b.n)+" %":"—",moy(x),moy(x.filter(s=>s.i<mi)),moy(x.filter(s=>s.i>=mi))]);
       }
     box.replaceChildren(el("strong","Test du "+heure(c[0].time)+" au "+heure(c[c.length-1].time)),table,
+      el("strong","Objectif liquidité contre TP1 (signaux avec filtre)"), tableauLiq(c,tous.filter(s=>garde(s)&&!s.contre),mi),
       el("strong","Réduire les pertes (tous les signaux avec filtre)"), tableauPertes(c,tous.filter(s=>garde(s)&&!s.contre),mi),
       el("small","Garde un réglage seulement s'il reste positif sur les deux moitiés, avec au moins 30 trades. Spread compté, glissement non compté. Le passé ne garantit rien."));
   }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
@@ -854,7 +856,7 @@ function entreeM5(c5,s){
     const ext=s.dir>0?Math.min(...recent.map(x=>x.low)):Math.max(...recent.map(x=>x.high));
     const e=b.close, risk=Math.max((e-(ext-s.dir*0.2*atr))*s.dir,atr);
     const at=r=>+(e+s.dir*r*risk).toFixed(2);
-    return {etat:"entrée",sig:{i:j,time:b.time,dir:s.dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why:s.why}};
+    return {etat:"entrée",sig:{i:j,time:b.time,dir:s.dir,e:+e.toFixed(2),sl:at(-1),tp1:at(1.5),tp2:at(2.5),tp3:at(4),why:s.why,liq:s.liq!=null&&(s.liq-e)*s.dir>=risk?s.liq:null}};
   }
   return {etat:c5[c5.length-1].time+300>=debut+M5_ATTENTE?"expiré":"attente"};
 }
@@ -865,7 +867,7 @@ async function chargerM5(){
   try{ c5=(await bougies(1000,"5min")).filter(b=>b.time+300<=Date.now()/1000); m5Slot=slot }catch(e){}
 }
 function blocM5(filtres,price){
-  const out=[el("strong","Entrées M5 (tendance H1/H4 → setup M15 → déclencheur M5)")];
+  const out=[el("div")]; out[0].append(el("strong","Entrées M5 (tendance H1/H4 → setup M15 → déclencheur M5)"));
   if(!c5.length) return out.concat(el("div","Bougies M5 non chargées.","gap warn"));
   const liste=filtres.map(s=>({s,r:entreeM5(c5,s)})), dernier=liste[liste.length-1];
   if(dernier && dernier.r.etat==="attente") out.push(el("div","⏳ Setup "+(dernier.s.dir>0?"ACHAT":"VENTE")+" en M15 ("+heure(dernier.s.time+900)+") : attends le déclencheur M5.","gap warn"));
@@ -878,6 +880,7 @@ function blocM5(filtres,price){
     const card=el("div",undefined,"card");
     card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
       el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
+      el("div",x.liq!=null?"💧 Objectif liquidité : "+x.liq+" ("+(Math.abs(x.liq-x.e)/Math.abs(x.e-x.sl)).toFixed(1)+"R)":"💧 Pas de liquidité visible à au moins 1R"),
       el("div","Entrée M5 · setup M15 : "+x.why+" · "+heure(x.time+300),"gap"),
       el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
       el("div",actif?(annonce?"⚠️ Annonce proche : n'entre pas.":"✅ Encore proche de l'entrée"):"Trop tard pour entrer.","gap warn"));
@@ -913,6 +916,31 @@ async function testM5(){
   }catch(e){ box.replaceChildren(el("div","Test impossible : "+e.message,"gap warn")) }
   btn.disabled=false;
 }
+// liquidité visée : sommet (achat) ou creux (vente) le plus proche, pas encore pris au moment du signal,
+// à au moins 1R de l'entrée. Affichage et test seulement : TP1, TP2, TP3 ne changent pas.
+function cibleLiq(c,s){
+  const risque=Math.abs(s.e-s.sl), v=b=>s.dir>0?b.high:-b.low;
+  let pris=-Infinity;
+  for(let p=s.i;p>=Math.max(3,s.i-500);p--){
+    const n=v(c[p]);
+    if(p<=s.i-3 && n>pris && n-s.dir*s.e>=risque && c.slice(p-3,p+4).every(x=>v(x)<=n)) return +(s.dir*n).toFixed(2);
+    pris=Math.max(pris,n);
+  }
+  return null;
+}
+function tableauLiq(c,liste,mi){
+  const table=document.createElement("table");
+  const line=v=>{ const tr=table.insertRow(); v.forEach(x=>tr.insertCell().textContent=x) };
+  line(["Objectif","Trades","Réussite","R / trade","1re moitié","2e moitié"]);
+  const avec=liste.map(x=>({x,liq:cibleLiq(c,x)})).filter(y=>y.liq!==null);
+  // seuls les signaux terminés avec les deux objectifs sont comparés
+  const paires=avec.map(y=>({i:y.x.i,fixe:issue(c,y.x,false),liq:issue(c,Object.assign({},y.x,{tp1:y.liq}),false,Math.abs(y.liq-y.x.e)/Math.abs(y.x.e-y.x.sl))})).filter(y=>y.fixe&&y.liq);
+  for(const [nom,k] of [["TP1 à 1,5R","fixe"],["Liquidité","liq"]]){
+    const moy=l=>l.length?(l.reduce((t,y)=>t+y[k].r,0)/l.length).toFixed(2):"—";
+    line([nom,paires.length,paires.length?Math.round(100*paires.filter(y=>y[k].r>0).length/paires.length)+" %":"—",moy(paires),moy(paires.filter(y=>y.i<mi)),moy(paires.filter(y=>y.i>=mi))]);
+  }
+  return table;
+}
 // affichage du moteur SK
 let vu=store.get("vuSignal")|0, aiLast=0, aiBusy=false;
 const heure=t=>new Date(t*1000).toLocaleString("fr-FR",{timeZone:"Africa/Porto-Novo",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
@@ -920,7 +948,7 @@ function showEngine(c,m,forming){
   const box=$("engine"), last=m.signals[m.signals.length-1], price=(forming||c[c.length-1]).close;
   const kids=[el("strong","Signaux SK (calculés à chaque bougie M15)")];
   kids.push(el("div","Structure : "+(m.trend>0?"haussière":m.trend<0?"baissière":"indéterminée"),m.trend>0?"up":m.trend<0?"down":"warn"));
-  kids.splice(1,0,...blocM5(m.filtres,price));
+  kids.splice(2,0,...blocM5(m.filtres,price));
   kids.push(el("strong","Signaux M15 (entrée à la clôture M15)"));
   if(forming){
     if(m.lows.some(l=>forming.low<l.v&&price>l.v)) kids.push(el("div","⏳ Sweep d'un creux en cours, à confirmer à la clôture","warn"));
@@ -939,6 +967,7 @@ function showEngine(c,m,forming){
       const card=el("div",undefined,"card");
       card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
         el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
+      el("div",x.liq!=null?"💧 Objectif liquidité : "+x.liq+" ("+(Math.abs(x.liq-x.e)/Math.abs(x.e-x.sl)).toFixed(1)+"R)":"💧 Pas de liquidité visible à au moins 1R"),
         el("div",x.why+" · "+heure(x.time+900),"gap"),
         el("div",x.avec&&!x.contre?"🟢 Dans le sens de la tendance":"⚠️ Contre la tendance : plus risqué","gap "+(x.avec&&!x.contre?"up":"warn")),
         el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
