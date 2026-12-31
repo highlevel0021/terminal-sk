@@ -84,6 +84,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
     <div><small id="mmsg"></small></div>
     <div id="mlist"></div>
   </details>
+  <label style="font-size:13px"><input type="checkbox" id="fsmc" checked style="width:auto;margin-right:6px">Affichage SMC (BOS, CHoCH, OB, $$$)</label>
   <label style="font-size:13px"><input type="checkbox" id="fswing" checked style="width:auto;margin-right:6px">Swing high / swing low (SwH, SwL)</label>
   <div id="iac"></div>
   <div id="iaout"></div>
@@ -419,6 +420,59 @@ const liqRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,me
 }) }};
 const liqPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>liqRenderer}]};
 let iaChart=null, iaSeries=null, iaLines=[];
+// affichage SMC : lignes BOS / CHoCH, liquidité $$$, EQH / EQL, Strong / Weak. Dessin seulement.
+let smc={traits:[],niveaux:[]};
+const smcRenderer={draw(target){ target.useMediaCoordinateSpace(({context:ctx,mediaSize})=>{
+  const X=t=>iaChart.timeScale().timeToCoordinate(t+3600), Y=v=>iaSeries.priceToCoordinate(v);
+  const trait=(x1,x2,y,couleur,tirets)=>{ ctx.strokeStyle=ctx.fillStyle=couleur; ctx.lineWidth=1; ctx.setLineDash(tirets); ctx.beginPath(); ctx.moveTo(x1,y); ctx.lineTo(x2,y); ctx.stroke(); ctx.setLineDash([]) };
+  ctx.font="11px sans-serif";
+  smc.traits.forEach(t=>{
+    const a=X(t.from), b=X(t.to), y=Y(t.price); if(a===null||b===null||y===null) return;
+    trait(a,b,y,t.color,t.dash?[4,3]:[]);
+    ctx.textAlign="center"; ctx.textBaseline=t.dir>0?"bottom":"top"; ctx.fillText(t.label,(a+b)/2,t.dir>0?y-2:y+2);
+  });
+  smc.niveaux.forEach(n=>{
+    const x=X(n.from), y=Y(n.price); if(x===null||y===null) return;
+    trait(Math.max(0,x),mediaSize.width,y,n.color,n.dash?[5,4]:[]);
+    ctx.textAlign="right"; ctx.textBaseline=n.dir>0?"bottom":"top"; ctx.fillText(n.label,mediaSize.width-4,n.dir>0?y-2:y+2);
+  });
+}) }};
+const smcPrimitive={paneViews:()=>[{zOrder:()=>"normal",renderer:()=>smcRenderer}]};
+function calculSmc(c,m,egaux){
+  const clos=c.filter(b=>b.time+900<=Date.now()/1000), enCours=clos.length<c.length?moteur(c):null, dernier=c.length-1;
+  const vert="#26a69a", rouge="#ef5350", rose="#ff4fd8";
+  const cassures=e=>e.type==="BOS"||e.type==="CHoCH";
+  const traits=m.events.filter(cassures).slice(-10).map(e=>({from:e.from,to:e.time,price:e.level,dir:e.dir,label:e.type,color:e.dir>0?vert:rouge}));
+  let naissants=[];
+  if(enCours){
+    enCours.events.filter(e=>cassures(e)&&e.i===dernier).forEach(e=>traits.push({from:e.from,to:e.time,price:e.level,dir:e.dir,label:e.type+" ?",color:e.dir>0?vert:rouge,dash:true}));
+    naissants=enCours.zones.filter(z=>z.born===dernier);
+  }
+  // liquidité : sommets et creux jamais dépassés (3 bougies de chaque côté), les 4 plus proches par côté
+  const niveaux=[], tol=clos.slice(-100).reduce((t,b)=>t+b.high-b.low,0)/100*0.5;
+  for(const dir of [1,-1]){
+    const v=b=>dir>0?b.high:-b.low, egal=egaux.filter(z=>z.dir===dir);
+    egal.forEach(z=>niveaux.push({from:z.time,price:z.price,dir,label:(dir>0?"EQH":"EQL")+" $$$ ×"+z.touches,color:rose,dash:true}));
+    let pris=-Infinity, n=0;
+    for(let p=c.length-1;p>=Math.max(3,c.length-500) && n<4;p--){
+      const val=v(c[p]);
+      if(p<=clos.length-4 && val>pris && c.slice(p-3,p+4).every(x=>v(x)<=val)){
+        if(!egal.some(z=>Math.abs(z.price-dir*val)<=tol)){ niveaux.push({from:c[p].time,price:dir*val,dir,label:"$$$",color:rose,dash:true}); n++ }
+      }
+      pris=Math.max(pris,val);
+    }
+  }
+  // Strong / Weak : extrême à l'origine du dernier CHoCH (fort) et extrême atteint depuis (faible)
+  const ch=m.events.filter(e=>e.type==="CHoCH"), k=ch[ch.length-1];
+  if(k){
+    const avant=ch.length>1?ch[ch.length-2].i:0;
+    const extreme=(liste,d)=>liste.reduce((a,b)=>(d>0?b.high>a.high:b.low<a.low)?b:a);
+    const fort=extreme(c.slice(avant,k.i+1),-k.dir), faible=extreme(c.slice(k.i),k.dir);
+    niveaux.push({from:fort.time,price:k.dir>0?fort.low:fort.high,dir:-k.dir,label:k.dir>0?"Strong Low":"Strong High",color:k.dir>0?vert:rouge});
+    niveaux.push({from:faible.time,price:k.dir>0?faible.high:faible.low,dir:k.dir,label:k.dir>0?"Weak High":"Weak Low",color:k.dir>0?rouge:vert});
+  }
+  return {traits,niveaux,naissants};
+}
 const FMT={};
 function localParts(t,tz){
   const o={};
@@ -594,17 +648,21 @@ function iaDraw(c,lv){
     iaChart=LightweightCharts.createChart($("iac"),{autoSize:true,layout:{background:{color:"#0b0e14"},textColor:"#d1d4dc"},grid:{vertLines:{color:"#1a1f2c"},horzLines:{color:"#1a1f2c"}},timeScale:{timeVisible:true}});
     iaSeries=iaChart.addCandlestickSeries({lastValueVisible:false});
     $("iac").style.position="relative"; $("iac").appendChild(priceTag);
-    iaSeries.attachPrimitive(obPrimitive); iaSeries.attachPrimitive(liqPrimitive);
+    iaSeries.attachPrimitive(obPrimitive); iaSeries.attachPrimitive(liqPrimitive); iaSeries.attachPrimitive(smcPrimitive);
   }
   // affichage en UTC+1
   iaSeries.setData(c.map(b=>Object.assign({},b,{time:b.time+3600})));
-  iaSeries.setMarkers(lv.marks.slice(-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m),$("fswing").checked?swingMarkers(c.filter(b=>b.time+900<=Date.now()/1000)):[]).sort((a,b)=>a.time-b.time));
+  iaSeries.setMarkers(lv.marks.slice(-8).map(m=>({time:m.time+3600,position:m.start?"belowBar":"aboveBar",shape:m.start?"arrowUp":"arrowDown",color:m.color,text:m.name})).concat(engineMarkers(lv.m).filter(x=>!($("fsmc").checked && (x.text==="BOS"||x.text==="CHoCH"))),$("fswing").checked?swingMarkers(c.filter(b=>b.time+900<=Date.now()/1000)):[]).sort((a,b)=>a.time-b.time));
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
   obZones=lv.buy.map(z=>Object.assign({color:"38,166,154"},z,{label:zoneName(z)}))
     .concat(lv.sell.map(z=>Object.assign({color:"239,83,80"},z,{label:zoneName(z)})));
-  liqZones=lv.liq;
+  liqZones=lv.liq; smc={traits:[],niveaux:[]};
+  if($("fsmc").checked){
+    smc=calculSmc(c,lv.m,lv.liq); liqZones=[];
+    obZones=obZones.concat(smc.naissants.map(z=>Object.assign({color:z.dir>0?"38,166,154":"239,83,80"},z,{label:zoneName(z)+" (en formation)"})));
+  }
   if(lv.dense){ add(lv.dense.hi,"Zone dense","#90a4ae",1); add(lv.dense.lo,"","#90a4ae",1) }
   if(!iaData) iaChart.timeScale().setVisibleLogicalRange({from:c.length-150,to:c.length+10});
 }
@@ -650,7 +708,7 @@ function moteur(c){
       const last=list[list.length-1];
       if(!last || (b.close-last.v)*dir<=0) continue;
       const choch=trend===-dir; trend=dir;
-      events.push({type:choch?"CHoCH":"BOS",dir,i,time:b.time});
+      events.push({type:choch?"CHoCH":"BOS",dir,i,time:b.time,level:last.v,from:c[last.i].time});
       // OB : dernière bougie opposée avant l'extrême d'où part l'impulsion
       let x=last.i; for(let j=last.i;j<i;j++) if(dir>0?c[j].low<c[x].low:c[j].high>c[x].high) x=j;
       let o=-1; for(let j=x;j>=Math.max(0,x-6);j--) if((c[j].close-c[j].open)*dir<0){ o=j; break }
@@ -1202,6 +1260,8 @@ async function iaGo(){
 $("iago").onclick=iaGo;
 $("testlong").onclick=testLong;
 $("testm5").onclick=testM5;
+$("fsmc").checked=store.get("smc")!=="0";
+$("fsmc").onchange=()=>{ store.set("smc",$("fsmc").checked?"1":"0"); if(iaData) iaDraw(iaData.c,iaData.lv) };
 $("fswing").checked=store.get("swing")!=="0";
 $("fswing").onchange=()=>{ store.set("swing",$("fswing").checked?"1":"0"); if(iaData) iaDraw(iaData.c,iaData.lv) };
 $("fcont").checked=store.get("fcont")!=="0";
