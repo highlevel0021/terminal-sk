@@ -890,7 +890,7 @@ function progres(c,s){
 }
 function etatSignal(p){
   const atteint=p.tp?"TP"+p.tp+" atteint":"";
-  if(!p.fini) return (atteint||(p.be?"+1R atteint":"En cours"))+" · en cours"+(p.be?", stop à l'entrée":"");
+  if(!p.fini) return (atteint?atteint+" · ":p.be?"+1R atteint · ":"")+(atteint||p.be?"en cours":"En cours")+(p.be?", stop à l'entrée":"");
   if(p.tp===3) return "TP3 atteint · terminé";
   if(p.tp) return atteint+" puis sortie à "+(p.be?"l'entrée":"SL")+" · terminé";
   return p.be?"Sortie à l'entrée (BE) · terminé":"SL touché · terminé";
@@ -1006,7 +1006,7 @@ function tableauLiq(c,liste,mi){
 // « Pourquoi aucun signal ? » : état du filtre et sort des dernières cassures
 function pourquoi(c,m){
   const t=tendances(c)[c.length-1], mot=v=>v>0?"haussier":v<0?"baissier":"neutre", box=el("div",undefined,"card");
-  box.append(el("strong","Pourquoi aucun signal ?"));
+  box.append(el("strong","Dernières cassures : signal ou pas ?"));
   if($("ftend").checked){
     const ok=d=>t[0]===d && t[1]!==-d;
     box.append(el("div","H1 "+mot(t[0])+" · H4 "+mot(t[1])+" → achats "+(ok(1)?"autorisés":"bloqués")+", ventes "+(ok(-1)?"autorisées":"bloquées"),"gap "+(ok(1)||ok(-1)?"up":"warn")));
