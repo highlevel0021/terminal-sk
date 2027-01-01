@@ -1,4 +1,4 @@
-// Terminal SK : sert uniquement à afficher les notifications (aucune mise en cache)
+// Terminal SK : affiche les notifications et rouvre le terminal au toucher. Aucune mise en cache.
 self.addEventListener("install",()=>self.skipWaiting());
 self.addEventListener("activate",e=>e.waitUntil(self.clients.claim()));
 self.addEventListener("notificationclick",e=>{

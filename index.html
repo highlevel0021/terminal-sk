@@ -11,7 +11,12 @@
 *{box-sizing:border-box;margin:0}
 body{background:#0b0e14;color:#d1d4dc;font:14px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
 header,nav,.bar{display:flex;gap:6px;overflow-x:auto;padding:6px;flex:none}
-header{align-items:center;border-bottom:1px solid #222838}
+header{align-items:center;border-bottom:1px solid #222838;flex-wrap:wrap;overflow-x:visible}
+header select{min-width:0;flex:1}
+#free{flex:1 1 180px;min-width:0}
+.bandeau{border-radius:6px;padding:6px 8px;margin-bottom:6px;font-weight:700;font-size:13px;background:#2a3142;color:#d1d4dc}
+.bandeau.ok{background:#12453f}.bandeau.attention{background:#5a1f1f}
+.big.perime{color:#8a91a3}
 b{color:#e6b84f;white-space:nowrap}
 button,input,select{background:#161b26;color:#d1d4dc;border:1px solid #2a3142;border-radius:6px;padding:8px 10px;font:inherit;white-space:nowrap}
 button.on{background:#e6b84f;color:#111;border-color:#e6b84f}
@@ -55,6 +60,7 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
 <section id="news"><a href="https://www.financialjuice.com" target="_blank" rel="noopener" style="color:#e6b84f;padding:10px">Ouvrir FinancialJuice (flux en direct) ↗</a><div class="w" id="n"></div></section>
 <section id="ia">
   <strong id="mkt"></strong>
+  <div><button id="notif">🔔 Activer les notifications</button> <small id="notifst"></small></div>
   <details><summary>Clés (restent dans ce navigateur)</summary>
     <input id="tdk" type="password" placeholder="Clé Twelve Data (prix)">
     <input id="gk" type="password" placeholder="Clé Gemini (IA)">
@@ -68,6 +74,11 @@ td{padding:6px 4px;border-bottom:1px solid #2a3142;text-align:right}
   <div id="longout"></div>
   <div><button id="testm5">Test entrée M5 contre M15</button></div>
   <div id="m5out"></div>
+  <div style="display:flex;gap:6px">
+    <label style="flex:1;font-size:13px">Capital ($)<input id="cap" inputmode="decimal" placeholder="ex. 1000"></label>
+    <label style="flex:1;font-size:13px">Risque par trade (%)<input id="risq" inputmode="decimal" value="1"></label>
+  </div>
+  <small>Le lot conseillé s'affiche sur les signaux encore valables.</small>
   <div id="engine"></div>
   <div id="trend"></div>
   <div id="regime"></div>
@@ -300,6 +311,50 @@ function setEvents(d){
     .filter(e=>!isNaN(e.t)).sort((a,b)=>a.t-b.t);
   tickAlert();
 }
+// NOTIFICATIONS : seulement tant que le terminal reste ouvert (écran principal ou arrière-plan)
+const notifActives=()=>store.get("notif")==="1" && typeof Notification!=="undefined" && Notification.permission==="granted";
+// seuls les signaux apparus après l'activation sont annoncés
+const depuisActivation=s=>s.time+900>=(+store.get("notifDebut")||Infinity)-900;
+async function notifier(cle,titre,texte){
+  if(!notifActives()) return;
+  let dits; try{ dits=JSON.parse(store.get("notifDits"))||[] }catch(e){ dits=[] }
+  if(dits.includes(cle)) return;
+  store.set("notifDits",JSON.stringify(dits.concat(cle).slice(-200)));
+  const o={body:texte,icon:"icon-192.png",tag:cle,vibrate:[300,150,300]};
+  try{ const r=await navigator.serviceWorker.ready; await r.showNotification(titre,o) }
+  catch(e){ try{ new Notification(titre,o) }catch(x){ $("notifst").textContent="Notification refusée par ce navigateur." } }
+}
+function etatNotif(){
+  const on=notifActives();
+  $("notif").textContent=on?"🔕 Couper les notifications":"🔔 Activer les notifications";
+  $("notifst").textContent=on?"Actives tant que le terminal reste ouvert.":"";
+}
+async function basculerNotif(){
+  if(notifActives()){ store.set("notif","0"); etatNotif(); return }
+  if(typeof Notification==="undefined"){ $("notifst").textContent="Ce navigateur ne gère pas les notifications."; return }
+  if(await Notification.requestPermission()!=="granted"){ $("notifst").textContent="Autorise les notifications dans les réglages du site."; return }
+  store.set("notif","1"); store.set("notifDebut",String(Math.floor(Date.now()/1000)));
+  etatNotif(); notifier("test:"+Date.now(),"Terminal SK","Notifications activées ✅");
+}
+const sensTexte=d=>d>0?"ACHAT":"VENTE";
+function notifierMarche(c,m,forming){
+  if(!notifActives() || !marketOpen(Date.now()/1000)) return;
+  const now=Date.now()/1000, clos=forming?c.slice(0,-1):c;
+  const s=m.signals[m.signals.length-1];
+  if(s && depuisActivation(s) && now-s.time-900<1800) notifier("m15:"+s.time+":"+s.dir,"Signal M15 : "+sensTexte(s.dir)+" "+s.e,"SL "+s.sl+" · TP1 "+s.tp1+" · "+s.why);
+  for(const x of m.signals){
+    if(!depuisActivation(x) || now-x.time>86400) continue;
+    const p=progres(c,x);
+    if(p.tp||p.fini) notifier("res:"+x.time+":"+x.dir+":"+p.tp+":"+p.fini,sensTexte(x.dir)+" "+x.e,etatSignal(p));
+  }
+  for(const x of suiviBE(c,m.signals)) if(depuisActivation(x.s)) notifier("be:"+x.s.time+":"+x.s.dir+":"+x.tp2,x.tp2?"TP2 atteint":"Protège ton trade",beTexte(x));
+  // mouvement important : bougie M15 clôturée au moins 2,5 fois plus grande que la moyenne des 14 précédentes
+  const b=clos[clos.length-1];
+  if(b && clos.length>15 && now-b.time-900<1200){
+    const moy=clos.slice(-15,-1).reduce((t,x)=>t+x.high-x.low,0)/14;
+    if(b.high-b.low>=2.5*moy) notifier("mvt:"+b.time,"Mouvement important sur l'or",(b.close>b.open?"Hausse":"Baisse")+" · "+(b.high-b.low).toFixed(1)+" $ en 15 min · prix "+b.close.toFixed(2));
+  }
+}
 function tickAlert(){
   const box=$("alert"), now=Date.now(), next=events.find(e=>e.t>now-15*60000);
   box.hidden=!next; if(!next) return;
@@ -312,6 +367,7 @@ function tickAlert(){
   else if(min<=1440){ text+=" · dans "+Math.floor(min/60)+" h "+(min%60)+" min"; bg="#4a3a12" }
   else text+=" · dans "+Math.floor(min/1440)+" j";
   box.textContent=text; box.style.background=bg;
+  if(min>0 && min<=30) notifier("annonce:"+names+next.t,"Annonce proche : "+names,"Dans "+min+" min : pas de nouvelle entrée.");
   if(min>0 && min<=30 && buzzed!==names+next.t){ buzzed=names+next.t; if(navigator.vibrate) navigator.vibrate([300,200,300]) }
 }
 setInterval(tickAlert,30000);
@@ -928,28 +984,49 @@ async function chargerM5(){
   if(slot===m5Slot) return;
   try{ c5=(await bougies(1000,"5min")).filter(b=>b.time+300<=Date.now()/1000); m5Slot=slot }catch(e){}
 }
+// 1 lot d'or = 100 onces ; lot arrondi vers le bas, spread compté
+function texteLot(x){
+  const cap=nombre($("cap").value), pct=nombre($("risq").value);
+  if(!(cap>0&&pct>0)) return "📐 Remplis capital et risque pour voir le lot.";
+  const parLot=(Math.abs(x.e-x.sl)+SPREAD)*100, lot=Math.floor(cap*pct/100/parLot*100+1e-9)/100;
+  if(lot<0.01) return "📐 Même 0.01 lot risque "+(parLot*0.01).toFixed(2)+" $, plus que ta limite de "+(cap*pct/100).toFixed(2)+" $ : ne prends pas ce trade.";
+  return "📐 Lot : "+lot.toFixed(2)+" · perte au SL environ "+(lot*parLot).toFixed(2)+" $";
+}
+// bandeau en haut de la carte : peut-on encore entrer ?
+function etatEntree(actif,annonce,derniere){
+  if(!marketOpen(Date.now()/1000)) return el("div","⏸ Marché fermé · dernière bougie "+heure(derniere)+" · n'entre pas","bandeau");
+  if(!actif) return el("div","⛔ Trop tard pour entrer (suivi seulement)","bandeau");
+  return annonce?el("div","⚠️ Annonce proche : n'entre pas","bandeau attention"):el("div","✅ Encore proche de l'entrée","bandeau ok");
+}
+const cleSetup=(t,dir)=>t+":"+dir;
+let setupsM5=new Set();
 function blocM5(filtres,price){
+  setupsM5=new Set();
   const out=[el("div")]; out[0].append(el("strong","Entrées M5 (tendance H1/H4 → setup M15 → déclencheur M5)"));
   if(!c5.length) return out.concat(el("div","Bougies M5 non chargées.","gap warn"));
   const liste=filtres.map(s=>({s,r:entreeM5(c5,s)})), dernier=liste[liste.length-1];
   if(dernier && dernier.r.etat==="attente") out.push(el("div","⏳ Setup "+(dernier.s.dir>0?"ACHAT":"VENTE")+" en M15 ("+heure(dernier.s.time+900)+") : attends le déclencheur M5.","gap warn"));
-  const entrees=liste.filter(x=>x.r.etat==="entrée").map(x=>x.r.sig), last=entrees[entrees.length-1];
+  const entrees=liste.filter(x=>x.r.etat==="entrée").map(x=>Object.assign(x.r.sig,{setup:x.s.time})), last=entrees[entrees.length-1];
   const suivis=entrees.map(x=>({x,p:progres(c5,x)})).filter(y=>!y.p.fini||y.x===last).reverse();
   for(const {x,p} of suivis){
     const age=(Date.now()/1000-x.time-300)/60;
-    const actif=x===last && !p.fini && !p.be && !p.tp && age<=10 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
+    const actif=marketOpen(Date.now()/1000) && x===last && !p.fini && !p.be && !p.tp && age<=10 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
     const annonce=events.some(v=>Math.abs(v.t-Date.now())<30*60000);
     const card=el("div",undefined,"card");
-    card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
+    setupsM5.add(cleSetup(x.setup,x.dir));
+    card.append(etatEntree(actif,annonce,c5[c5.length-1].time+300),
+      el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(actif?(x.dir>0?"up":"down"):"perime")),
       el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
       el("div",x.liq!=null?"💧 Objectif liquidité : "+x.liq+" ("+(Math.abs(x.liq-x.e)/Math.abs(x.e-x.sl)).toFixed(1)+"R)":"💧 Pas de liquidité visible à au moins 1R"),
       el("div","Entrée M5 · setup M15 : "+x.why+" · "+heure(x.time+300),"gap"),
       el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
-      el("div",actif?(annonce?"⚠️ Annonce proche : n'entre pas.":"✅ Encore proche de l'entrée"):"Trop tard pour entrer.","gap warn"));
+      el("div","🔁 Même setup que le signal M15 de "+heure(x.setup+900)+" : un seul trade, pas les deux.","gap warn"));
+    if(actif&&!annonce) card.append(el("div",texteLot(x),"gap"));
     if(actif&&!annonce){ const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(x); card.append(pris) }
     out.push(card);
   }
   if(!suivis.length) out.push(el("div","Aucune entrée M5 sur les setups récents.","gap"));
+  if(last && depuisActivation(last) && marketOpen(Date.now()/1000) && Date.now()/1000-last.time<900) notifier("m5:"+last.time+":"+last.dir,"Entrée M5 : "+sensTexte(last.dir)+" "+last.e,"SL "+last.sl+" · TP1 "+last.tp1+" · "+last.why);
   if(last && last.time>vuM5 && Date.now()/1000-last.time<900){
     vuM5=last.time; store.set("vuM5",String(vuM5)); if(navigator.vibrate) navigator.vibrate([400,150,400]);
   }
@@ -1073,15 +1150,17 @@ function showEngine(c,m,forming){
     const suivis=m.signals.map(x=>({x,p:progres(c,x)})).filter(y=>!y.p.fini||y.x===last).reverse();
     for(const {x,p} of suivis){
       const age=Math.round((Date.now()/1000-x.time-900)/60);
-      const actif=x===last && !p.fini && !p.be && !p.tp && age<=30 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
+      const actif=marketOpen(Date.now()/1000) && x===last && !p.fini && !p.be && !p.tp && age<=30 && Math.abs(price-x.e)<=Math.abs(x.e-x.sl)*0.5;
       const card=el("div",undefined,"card");
-      card.append(el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(x.dir>0?"up":"down")),
+      card.append(etatEntree(actif,annonce,c[c.length-1].time+(forming?0:900)),
+        el("div",(x.dir>0?"ACHAT ":"VENTE ")+x.e,"big "+(actif?(x.dir>0?"up":"down"):"perime")),
         el("div","SL "+x.sl+" · TP1 "+x.tp1+" · TP2 "+x.tp2+" · TP3 "+x.tp3),
       el("div",x.liq!=null?"💧 Objectif liquidité : "+x.liq+" ("+(Math.abs(x.liq-x.e)/Math.abs(x.e-x.sl)).toFixed(1)+"R)":"💧 Pas de liquidité visible à au moins 1R"),
         el("div",x.why+" · "+heure(x.time+900),"gap"),
         el("div",x.avec&&!x.contre?"🟢 Dans le sens de la tendance":"⚠️ Contre la tendance : plus risqué","gap "+(x.avec&&!x.contre?"up":"warn")),
-        el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")),
-        el("div",actif?(annonce?"⚠️ Annonce proche : n'entre pas.":"✅ Encore proche de l'entrée"):"Trop tard pour entrer.","gap warn"));
+        el("div",(p.tp?"🎯 ":p.fini?"⛔ ":"⏳ ")+etatSignal(p),"gap "+(p.tp?"up":"warn")));
+      if(setupsM5.has(cleSetup(x.time,x.dir))) card.append(el("div","🔁 Même setup que l'entrée M5 ci-dessus : un seul trade, pas les deux.","gap warn"));
+      if(actif&&!annonce) card.append(el("div",texteLot(x),"gap"));
       if(actif&&!annonce){ const pris=el("button","J'ai pris ce trade"); pris.onclick=()=>remplir(x); card.append(pris) }
       kids.push(card);
     }
@@ -1162,7 +1241,7 @@ async function iaLoad(){
   const pick=d=>m.zones.filter(z=>z.dir===d).sort((a,b)=>Math.abs((a.lo+a.hi)/2-lv.price)-Math.abs((b.lo+b.hi)/2-lv.price)).slice(0,6);
   lv.buy=pick(1); lv.sell=pick(-1); lv.m=m;
   iaDraw(c,lv); iaZones(lv); iaData={c,lv}; showTrend(c); showRegime(c); checkPlans(); showJournal();
-  showEngine(c,m,forming); if(marketOpen(now)) setTimeout(()=>newSignal(m),0);
+  showEngine(c,m,forming); notifierMarche(c,m,forming); if(marketOpen(now)) setTimeout(()=>newSignal(m),0);
   const age=Math.round((Date.now()/1000-c[c.length-1].time)/60);
   if(!marketOpen(Date.now()/1000)) return "Marché fermé : graphique arrêté à la dernière bougie de marché ouvert.";
   return "Dernière bougie il y a "+age+" min"+(age>45?" : marché fermé ou données en retard, ne prends aucun signal.":".");
@@ -1321,7 +1400,10 @@ $("fcont").checked=store.get("fcont")!=="0";
 $("fcont").onchange=()=>{ store.set("fcont",$("fcont").checked?"1":"0"); if(iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
 $("ftend").checked=store.get("masque")!=="0";
 $("ftend").onchange=()=>{ store.set("masque",$("ftend").checked?"1":"0"); lastLoad=0; iaTick(); if(!marketOpen(Date.now()/1000) && iaData) iaLoad().catch(e=>$("iast").textContent=e.message) };
+["cap","risq"].forEach(i=>{ const v=store.get(i); if(v)$(i).value=v; $(i).onchange=()=>{ store.set(i,$(i).value.trim()); if(iaData) iaLoad().catch(e=>$("iast").textContent=e.message) } });
 showJournal();
+if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+$("notif").onclick=basculerNotif; etatNotif();
 // JOURNAL AUTOMATIQUE : chaque signal nouveau est noté, puis son résultat (TP1, SL, ou BE après +1R)
 function noterAuto(c,signaux){
   let l; try{ l=JSON.parse(store.get("auto"))||[] }catch(e){ l=[] }
@@ -1398,10 +1480,14 @@ $("madd").onclick=ajouterTrade; $("mcsv").onclick=exporter; showMine();
 // prix actualisés toutes les 5 min quand le marché est ouvert, et dès sa réouverture
 let wasOpen=marketStatus(), lastLoad=0;
 async function iaTick(){
-  const open=marketStatus(), reopened=open&&!wasOpen; wasOpen=open;
-  if(tab!=="ia" || !open || !$("tdk").value.trim() || $("iago").disabled) return;
+  const open=marketStatus(), reopened=open&&!wasOpen, closed=!open&&wasOpen; wasOpen=open;
+  if(closed && iaData) iaLoad().then(t=>$("iast").textContent=t).catch(e=>$("iast").textContent=e.message);
+  const fond=tab!=="ia"||document.hidden;
+  if((tab!=="ia" && !notifActives()) || !open || !$("tdk").value.trim() || $("iago").disabled) return;
+  // avec les notifications, hors écran : une lecture par bougie de 5 min (quota Twelve Data)
+  if(fond && notifActives()){ const t=Date.now()/1000; if(t%300<15 || Math.floor((t-15)/300)===Math.floor((lastLoad/1000-15)/300)) return }
   const now=Date.now()/1000, nouvelle=Math.floor(now/900)!==Math.floor(lastLoad/900000) && now%900>=15;
-  if(!reopened && !nouvelle && Date.now()-lastLoad<(document.hidden?150000:55000)) return;
+  if(!(fond && notifActives()) && !reopened && !nouvelle && Date.now()-lastLoad<(document.hidden?150000:55000)) return;
   lastLoad=Date.now();
   try{ $("iast").textContent=await iaLoad(); if(reopened) $("iaout").replaceChildren(el("div","Le marché a rouvert : touche Analyser.","gap warn")) }
   catch(e){ $("iast").textContent="Actualisation impossible : "+e.message }
