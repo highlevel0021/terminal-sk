@@ -598,7 +598,16 @@ function levels(c){
   }
   // les mieux notés d'abord, puis les plus proches du prix
   buy.sort((a,b)=>b.stars-a.stars||b.hi-a.hi); sell.sort((a,b)=>b.stars-a.stars||a.lo-b.lo);
-  return {liq:liquidity(c,price), dense:dense(c), pdh:prev?prev.h:null, pdl:prev?prev.l:null, marks, buy:buy.slice(0,3), sell:sell.slice(0,3), price};
+  return {liq:liquidity(c,price), dense:dense(c), pdh:prev?prev.h:null, pdl:prev?prev.l:null, marks, asie:asie(c), buy:buy.slice(0,3), sell:sell.slice(0,3), price};
+}
+// haut et bas de la session d'Asie (9h-18h à Tokyo) de la dernière séance, « pris » si dépassés après. Affichage seulement.
+function asie(c){
+  const enAsie=b=>{ const h=+localParts(b.time,"Asia/Tokyo").hour; return h>=9&&h<18 };
+  let k=c.length-1; while(k>=0&&!enAsie(c[k])) k--;
+  if(k<0) return null;
+  const jour=tradingDay(c[k].time), range=c.filter(b=>tradingDay(b.time)===jour&&enAsie(b));
+  const h=Math.max(...range.map(b=>b.high)), l=Math.min(...range.map(b=>b.low)), apres=c.slice(k+1);
+  return {h,l,prisH:apres.some(b=>b.high>h),prisL:apres.some(b=>b.low<l),finie:apres.length>0};
 }
 // liquidité : au moins 2 sommets (ou creux) presque égaux, pas encore dépassés
 function liquidity(c,price){
@@ -712,6 +721,8 @@ function iaDraw(c,lv){
   iaLines.forEach(l=>iaSeries.removePriceLine(l)); iaLines=[];
   const add=(price,title,color,style)=>{ if(price!=null) iaLines.push(iaSeries.createPriceLine({price,title,color,lineWidth:1,lineStyle:style||0,axisLabelVisible:true})) };
   add(lv.pdh,"PDH","#e6b84f"); add(lv.pdl,"PDL","#e6b84f");
+  const a=lv.asie, etat=pris=>a.finie?(pris?" (pris)":" (à prendre)"):" (en cours)";
+  if(a){ add(a.h,"Haut Asie"+etat(a.prisH),"#b388ff",2); add(a.l,"Bas Asie"+etat(a.prisL),"#b388ff",2) }
   obZones=lv.buy.map(z=>Object.assign({color:"38,166,154"},z,{label:zoneName(z)}))
     .concat(lv.sell.map(z=>Object.assign({color:"239,83,80"},z,{label:zoneName(z)})));
   liqZones=lv.liq; smc={traits:[],niveaux:[]};
